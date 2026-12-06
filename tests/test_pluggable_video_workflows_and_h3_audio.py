@@ -1404,15 +1404,114 @@ async def test_h3_single_input_auto_fl2va_loop_flag_and_cell_stray_island_cleanu
         assert anim2["end"] == str(src_dir / "hero_rgba.png")
         assert anim2["loop"] is False
 
-    # 3. Verify `_clean_cell_stray_alpha_islands` removes <80px detached alpha crumbs while keeping the main sprite intact
+    # 3. Verify `auto` protects intentional 8x8 fire sparks, electric arcs, and crisp props while stripping faint matte ghosts,
+    #    and verify `pack_animation` preserves `<name>_sheet_uncleaned.png` across `auto`, `off`, and `strict` modes!
     cell = _make_sprite_rgba(256, 256)
     arr = np.asarray(cell, dtype=np.uint8).copy()
-    arr[10:15, 10:15] = (255, 200, 40, 220)   # 25px detached stray crumb
-    arr[240:244, 230:235] = (255, 120, 20, 180)  # 20px detached stray crumb
-    dirty_cell = Image.fromarray(arr, "RGBA")
-    from studio_runtime import asset_qa
-    assert asset_qa._count_stray_islands(np.asarray(dirty_cell)[:, :, 3] > 24)[0] == 2
-    cleaned_cell = pack_spritesheet._clean_cell_stray_alpha_islands(dirty_cell)
-    assert asset_qa._count_stray_islands(np.asarray(cleaned_cell)[:, :, 3] > 24)[0] == 0
+    arr[20:28, 20:28] = (255, 145, 25, 255)      # Intentional 8x8 fire spark (64 px!)
+    arr[20:28, 220:228] = (110, 245, 255, 150)   # Intentional 8x8 glowing cyan electric spark (64 px!)
+    arr[220:228, 20:28] = (105, 112, 125, 255)   # Intentional 8x8 opaque iron kunai / prop (64 px!)
+    arr[10:15, 120:125] = (31, 34, 41, 70)       # Faint 5x5 dark BiRefNet matte ghost (25 px -> noise)
+    arr[242:246, 120:125] = (40, 42, 48, 60)     # Faint 4x5 dark BiRefNet matte ghost (20 px -> noise)
+    mixed_cell = Image.fromarray(arr, "RGBA")
+
+    cleaned_auto, st_auto = pack_spritesheet._clean_cell_stray_alpha_islands(mixed_cell, mode="auto", return_stats=True)
+    c_arr = np.asarray(cleaned_auto, dtype=np.uint8)
+    # All 64 visible pixels of the 8x8 fire spark, 8x8 electric spark, and 8x8 prop MUST stay intact!
+    assert int((c_arr[20:28, 20:28, 3] > 0).sum()) == 64
+    assert np.array_equal(c_arr[20:28, 20:28], arr[20:28, 20:28])
+    assert int((c_arr[20:28, 220:228, 3] > 0).sum()) == 64
+    assert int((c_arr[220:228, 20:28, 3] > 0).sum()) == 64
+    # Meanwhile the two faint matte ghosts were stripped
+    assert int(c_arr[10:15, 120:125, 3].sum()) == 0
+    assert int(c_arr[242:246, 120:125, 3].sum()) == 0
+    assert st_auto["detached_preserved"] == 3 and st_auto["islands_removed"] == 2
+
+    # End-to-end `pack_animation` with `cutout="birefnet"` (mocking BiRefNet ONNX alpha) across `auto`, `off`, and `strict`
+    raw_frames_dir = tmp_path / "spark_raw"
+    raw_frames_dir.mkdir()
+    alpha_map_256 = np.zeros((256, 256), dtype=np.uint8)
+    alpha_map_256[:, :] = arr[:, :, 3]
+    # Ensure raw frame has dark matte `#1B1E24` behind transparent pixels + RGB from `arr`
+    bg_base = np.full((256, 256, 3), (27, 30, 36), dtype=np.uint8)
+    fg_m = arr[:, :, 3] > 0
+    bg_base[fg_m] = arr[fg_m, :3]
+    for f_i in range(4):
+        Image.fromarray(bg_base, "RGB").save(raw_frames_dir / f"f_{f_i:04d}.png")
+
+    monkeypatch.setattr(
+        pack_spritesheet,
+        "predict_alpha_birefnet",
+        lambda rgb_im, model_path=None, session=None: Image.fromarray(alpha_map_256, "L"),
+    )
+
+    # Mode A: `auto` -> keeps 8x8 spark in `spark_auto_sheet.png` AND writes `spark_auto_sheet_uncleaned.png` because matte ghosts were cleaned!
+    out_auto = tmp_path / "packed_auto"
+    meta_auto = pack_spritesheet.pack_animation(
+        raw_frames_dir, out_auto, "spark_auto",
+        cell_size=256, cols=2, fps=12, loop=True, pingpong=False, target_frames=4,
+        anchor="center", cutout="birefnet", pad_margin=0, session="dummy_sess",
+        temporal_matting="off", clean_stray_islands="auto",
+    )
+    assert meta_auto["uncleanedSpriteSheet"] == "spark_auto_sheet_uncleaned.png"
+    assert (out_auto / "spark_auto_sheet_uncleaned.png").is_file()
+    assert meta_auto["alphaIslandCleanup"]["mode"] == "auto"
+    assert meta_auto["alphaIslandCleanup"]["detachedDetailsPreserved"] >= 4
+    with Image.open(out_auto / "spark_auto_sheet.png") as sh_a, Image.open(out_auto / "spark_auto_sheet_uncleaned.png") as sh_u:
+        cell0_clean = np.asarray(sh_a.convert("RGBA"))[:256, :256]
+        cell0_unclean = np.asarray(sh_u.convert("RGBA"))[:256, :256]
+        # 8x8 fire spark preserved in cleaned sheet; matte ghost stripped in cleaned sheet yet preserved in `_sheet_uncleaned.png`!
+        assert int((cell0_clean[:, :, 3] > 200).sum()) > int((np.asarray(cell)[:, :, 3] > 200).sum()) + 100
+        assert int((cell0_unclean[:, :, 3] > 24).sum()) > int((cell0_clean[:, :, 3] > 24).sum())
+
+    # Mode B: `off` -> zero pixels removed!
+    out_off = tmp_path / "packed_off"
+    meta_off = pack_spritesheet.pack_animation(
+        raw_frames_dir, out_off, "spark_off",
+        cell_size=256, cols=2, fps=12, loop=True, pingpong=False, target_frames=4,
+        anchor="center", cutout="birefnet", pad_margin=0, session="dummy_sess",
+        temporal_matting="off", clean_stray_islands="off",
+    )
+    assert meta_off["alphaIslandCleanup"]["mode"] == "off"
+    assert meta_off["alphaIslandCleanup"]["pixelsRemoved"] == 0
+
+    # Mode C: `strict` -> strips small islands AND preserves `spark_strict_sheet_uncleaned.png`!
+    out_strict = tmp_path / "packed_strict"
+    meta_strict = pack_spritesheet.pack_animation(
+        raw_frames_dir, out_strict, "spark_strict",
+        cell_size=256, cols=2, fps=12, loop=True, pingpong=False, target_frames=4,
+        anchor="center", cutout="birefnet", pad_margin=0, session="dummy_sess",
+        temporal_matting="off", clean_stray_islands="strict",
+    )
+    assert meta_strict["alphaIslandCleanup"]["mode"] == "strict"
+    assert (out_strict / "spark_strict_sheet_uncleaned.png").is_file()
+    with Image.open(out_strict / "spark_strict_sheet_uncleaned.png") as sh_st_u, Image.open(out_strict / "spark_strict_sheet.png") as sh_st_c:
+        assert int((np.asarray(sh_st_u.convert("RGBA"))[:, :, 3] > 200).sum()) > int((np.asarray(sh_st_c.convert("RGBA"))[:, :, 3] > 200).sum())
+
+    # HTTP validation for `cleanStrayIslands`
+    async with TestClient(TestServer(app)) as client2:
+        r_off = await client2.post(
+            "/api/run/animate",
+            json={
+                "sourceJobId": src_jid,
+                "sourceFile": "hero_rgba.png",
+                "preset": "attack",
+                "cleanStrayIslands": "off",
+                "prompt": "fire slash",
+            },
+        )
+        assert r_off.status == 200
+        assert captured_manifests[-1]["animations"][0]["cleanStrayIslands"] == "off"
+
+        r_bad_clean = await client2.post(
+            "/api/run/animate",
+            json={
+                "sourceJobId": src_jid,
+                "sourceFile": "hero_rgba.png",
+                "cleanStrayIslands": "invalid_mode",
+            },
+        )
+        assert r_bad_clean.status == 400
+
 
 

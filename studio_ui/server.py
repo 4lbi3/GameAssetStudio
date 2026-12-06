@@ -58,6 +58,7 @@ from studio_runtime import (  # noqa: E402
     material_maps,
     modular_character,
     modular_character_exporters,
+    pack_spritesheet,
     pixel_editor,
     pose_control,
     project_snapshots,
@@ -1122,6 +1123,13 @@ def _scan_job_assets_sync(job_id: str) -> dict[str, Any]:
             if synced_wav_p.is_file()
             else None
         )
+        unc_sheet_name = str(anim_json_data.get("uncleanedSpriteSheet") or f"{name}_sheet_uncleaned.png")
+        unc_sheet_p = job_dir / Path(unc_sheet_name).name
+        unc_sheet_url = (
+            f"/assets/{quote(job_id)}/{quote(unc_sheet_p.name)}?v={int(unc_sheet_p.stat().st_mtime_ns)}"
+            if unc_sheet_p.is_file()
+            else None
+        )
         assets_map[f"anim:{name}"] = {
             "id": f"anim:{name}",
             "name": name,
@@ -1129,6 +1137,8 @@ def _scan_job_assets_sync(job_id: str) -> dict[str, Any]:
             "status": "ready",
             "preview_url": f"/assets/{quote(job_id)}/{quote(gp.name)}?v={int(gp.stat().st_mtime_ns)}",
             "sheet_url": f"/assets/{quote(job_id)}/{quote(sheet_p.name)}{sheet_v}" if sheet_p.is_file() else None,
+            "uncleaned_sheet_url": unc_sheet_url,
+            "alpha_island_cleanup": anim_json_data.get("alphaIslandCleanup"),
             "board_url": f"/assets/{quote(job_id)}/{quote(board_p.name)}{board_v}" if board_p.is_file() else None,
             "synced_audio_url": synced_wav_url,
             "synced_audio_kit_id": anim_json_data.get("syncedAudioKitId"),
@@ -1154,7 +1164,7 @@ def _scan_job_assets_sync(job_id: str) -> dict[str, Any]:
     raw_re = re.compile(r"^(.+?)_(concept|style|variant|fast|import)_(nvfp4|q4|q6|src|auto)_s(-?\d+)\.png$")
 
     for p in pngs:
-        if p.name.startswith("_") or p.name.endswith(("_sheet.png", "_frames_board.png", "_facing_left.png")):
+        if p.name.startswith("_") or p.name.endswith(("_sheet.png", "_sheet_uncleaned.png", "_frames_board.png", "_facing_left.png")):
             continue
         if "_rr" in p.stem:
             continue
@@ -5549,6 +5559,15 @@ def build_app(state: StudioState) -> web.Application:
                 raise web.HTTPBadRequest(text=f"Invalid sourceFps={raw_src_fps!r}: must be a positive number") from exc
             if src_fps_val <= 0.0 or src_fps_val > 240.0:
                 raise web.HTTPBadRequest(text=f"Invalid sourceFps={src_fps_val}: must be between 0 and 240")
+        raw_clean_isl = (
+            merged_in_vid.get("cleanStrayIslands")
+            if merged_in_vid.get("cleanStrayIslands") is not None
+            else merged_in_vid.get("clean_stray_islands")
+        )
+        try:
+            clean_islands_mode = pack_spritesheet.normalize_island_cleanup_mode(raw_clean_isl)
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
         sync_audio = (
             bool(merged_in_vid["syncAudio"])
             if "syncAudio" in merged_in_vid
@@ -5609,6 +5628,8 @@ def build_app(state: StudioState) -> web.Application:
         if src_fps_val is not None:
             anim_defaults["sourceFps"] = src_fps_val
             anim_item["sourceFps"] = src_fps_val
+        anim_defaults["cleanStrayIslands"] = clean_islands_mode
+        anim_item["cleanStrayIslands"] = clean_islands_mode
 
         # Honor explicit `loopMode="forward_loop"` even when an end keyframe (e.g. start==end FL2VA loop) is supplied
         if loop_mode == "forward_loop" and preset not in ("death", "turn180") and not keyframe_chain:
@@ -5808,7 +5829,7 @@ def build_app(state: StudioState) -> web.Application:
             "videoBackend", "video_backend", "videoWorkflowId", "video_workflow_id",
             "customWorkflow", "custom_workflow", "workflowBindings", "workflow_bindings",
             "videoModelOverrides", "video_model_overrides", "syncAudio", "sync_audio",
-            "sourceFps", "source_fps",
+            "sourceFps", "source_fps", "cleanStrayIslands", "clean_stray_islands",
         )
         shared_defaults = {k: body[k] for k in shared_keys if k in body}
         ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")

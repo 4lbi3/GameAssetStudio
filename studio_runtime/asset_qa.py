@@ -1115,7 +1115,11 @@ def analyze_animation_qa(sheet_path: Path, anim_json: dict[str, Any]) -> dict[st
     crop_hashes: list[str] = []
     boundary_bleeds: list[int] = []
     is_imported_sheet = str(anim_json.get("sourceKind") or "").strip() == "imported_sheet"
-    preserve_sparse = bool(anim_json.get("preserveSparseAlpha") or anim_json.get("preserve_sparse_alpha"))
+    preserve_sparse = bool(
+        anim_json.get("preserveSparseAlpha")
+        or anim_json.get("preserve_sparse_alpha")
+        or str((anim_json.get("alphaIslandCleanup") or {}).get("mode") or "").strip().lower() == "off"
+    )
 
     with Image.open(sheet_path) as sim:
         sheet_rgba = sim.convert("RGBA")

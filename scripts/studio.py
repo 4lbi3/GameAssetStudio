@@ -3070,6 +3070,7 @@ def cmd_animate(args: argparse.Namespace) -> int:
             "--pad-margin", str(args.pad_margin),
             "--pixel-art", str(args.pixel_art),
             "--pixel-colors", str(args.pixel_colors),
+            "--clean-stray-islands", str(getattr(args, "clean_stray_islands", "auto")),
         ]
         if _host_has_onnxruntime() and (host_model.is_file() or args.cutout != "birefnet"):
             cmd = [
@@ -3098,6 +3099,11 @@ def cmd_animate(args: argparse.Namespace) -> int:
             dst_f = args.out / f"{args.name}{suffix}"
             shutil.copy2(src_f, dst_f)
             exported[suffix.lstrip("_")] = str(dst_f)
+        uncleaned_src = packed_dir / f"{args.name}_sheet_uncleaned.png"
+        if uncleaned_src.is_file():
+            uncleaned_dst = args.out / f"{args.name}_sheet_uncleaned.png"
+            shutil.copy2(uncleaned_src, uncleaned_dst)
+            exported["sheet_uncleaned.png"] = str(uncleaned_dst)
 
         synced_summary: dict | None = None
         if synced_audio_stage is not None and synced_audio_meta is not None:
@@ -5017,6 +5023,11 @@ def _batch_run_animations(
             "reference_frame_path": ref_frame_path,
             "close_cyclic_loop": bool(merged.get("closeCyclicLoop", False)),
             "frame_durations": frame_durations,
+            "clean_stray_islands": ps_mod.normalize_island_cleanup_mode(
+                merged.get("cleanStrayIslands")
+                if merged.get("cleanStrayIslands") is not None
+                else merged.get("clean_stray_islands", "auto")
+            ) if ps_mod is not None else "auto",
             "motion_control": str(merged.get("motionControl") or merged.get("motion_control") or "auto").strip().lower(),
             "custom_pose_keyframes": (
                 merged.get("customPoseKeyframes")
@@ -5468,6 +5479,7 @@ def _batch_run_animations(
                                 reference_frame_path=job["reference_frame_path"],
                                 close_cyclic_loop=job["close_cyclic_loop"],
                                 frame_durations=job["frame_durations"],
+                                clean_stray_islands=job.get("clean_stray_islands", "auto"),
                             )
                         else:
                             raise RuntimeError("Batch animation packing requires host pack_spritesheet module")
@@ -5477,10 +5489,15 @@ def _batch_run_animations(
                             suffix.lstrip("_"): str(job["out_dir"] / f"{job['name']}{suffix}")
                             for suffix in ("_sheet.png", "_preview.gif", "_frames_board.png", "_animation.json")
                         }
+                        if (packed_dir / f"{job['name']}_sheet_uncleaned.png").is_file():
+                            exported["sheet_uncleaned.png"] = str(job["out_dir"] / f"{job['name']}_sheet_uncleaned.png")
 
                         def _copy_anim_outputs(j: dict = job, pdir: Path = packed_dir) -> None:
                             for suffix in ("_sheet.png", "_preview.gif", "_frames_board.png", "_animation.json"):
                                 shutil.copy2(pdir / f"{j['name']}{suffix}", j["out_dir"] / f"{j['name']}{suffix}")
+                            unc_p = pdir / f"{j['name']}_sheet_uncleaned.png"
+                            if unc_p.is_file():
+                                shutil.copy2(unc_p, j["out_dir"] / f"{j['name']}_sheet_uncleaned.png")
                             if j["keep_raw_frames"]:
                                 raw_out = j["out_dir"] / f"{j['name']}_raw_frames"
                                 if raw_out.exists():
@@ -5961,6 +5978,12 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--pad-margin", type=int, default=12)
     a.add_argument("--pixel-art", type=int, default=0)
     a.add_argument("--pixel-colors", type=int, default=48)
+    a.add_argument(
+        "--clean-stray-islands",
+        choices=["auto", "off", "strict"],
+        default="auto",
+        help="Cell alpha island cleanup: auto (keeps sparks/lightning/props, strips matte ghosts & saves _sheet_uncleaned.png), off, or strict",
+    )
     a.add_argument("--keep-raw-frames", action="store_true")
     a.add_argument(
         "--video-backend",

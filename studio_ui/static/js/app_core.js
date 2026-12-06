@@ -1702,6 +1702,7 @@ document.getElementById("startAnimBtn").onclick = async () => {
     cellSize: Number((document.getElementById("animCellSizeSel") || { value: 256 }).value),
     qualityTier: (document.getElementById("animQualitySel") || { value: "lightning4" }).value,
     loopMode: (document.getElementById("animLoopModeSel") || { value: "auto" }).value,
+    cleanStrayIslands: (document.getElementById("animCleanIslandsSel") || { value: "auto" }).value,
     pixelArtGrid: Number((document.getElementById("animPixelGridSel") || { value: 0 }).value),
     pixelColors: Number((document.getElementById("animPixelColors") || { value: 48 }).value),
     jobName: jobNameEl ? jobNameEl.value.trim() : "",

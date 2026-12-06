@@ -70,28 +70,118 @@ def make_checkerboard(width: int, height: int, step: int = 16) -> Image.Image:
     return Image.fromarray(arr, "RGB")
 
 
-def _clean_cell_stray_alpha_islands(cell_im: Image.Image) -> Image.Image:
-    """Remove tiny detached BiRefNet alpha specks (< max(80px, 0.55% of main body)) on a packed sprite cell."""
+def normalize_island_cleanup_mode(raw: str | bool | None) -> str:
+    if isinstance(raw, bool):
+        return "auto" if raw else "off"
+    val = str(raw if raw is not None else "auto").strip().lower()
+    if val in ("", "auto", "smart", "true", "1", "yes", "on"):
+        return "auto"
+    if val in ("off", "none", "false", "0", "no", "keep", "preserve"):
+        return "off"
+    if val in ("strict", "aggressive", "all"):
+        return "strict"
+    raise ValueError(f"Unsupported clean_stray_islands={raw!r}; expected 'auto', 'off', or 'strict'.")
+
+
+def _is_intentional_detached_detail(
+    comp_rgb: np.ndarray,
+    comp_alpha: np.ndarray,
+    bg_rgb: np.ndarray,
+) -> bool:
+    """Distinguish intentional sparks, embers, lightning, and crisp props from faint BiRefNet matte crumbs."""
+    size = int(comp_alpha.size)
+    if size < 6:
+        return False
+    max_alpha = int(comp_alpha.max())
+    if max_alpha < 95:
+        return False
+
+    rf = comp_rgb[:, 0].astype(np.float32) / 255.0
+    gf = comp_rgb[:, 1].astype(np.float32) / 255.0
+    bf = comp_rgb[:, 2].astype(np.float32) / 255.0
+    cmax = np.maximum(np.maximum(rf, gf), bf)
+    cmin = np.minimum(np.minimum(rf, gf), bf)
+    sat = np.where(cmax > 1e-5, (cmax - cmin) / np.maximum(cmax, 1e-5), 0.0)
+
+    p90_val = float(np.percentile(cmax, 90))
+    p90_sat = float(np.percentile(sat, 90))
+
+    # 1. Emissive / vibrant VFX details (fire sparks, embers, electricity, magic motes — including soft-glowing edges)
+    if (p90_val >= 0.52 and p90_sat >= 0.30) or p90_val >= 0.80:
+        return True
+
+    # 2. Deliberate crisp opaque accessories, projectiles, or debris (>= 16px with solid core, distinct from matte)
+    solid_px = int((comp_alpha >= 185).sum())
+    mean_alpha = float(comp_alpha.mean())
+    bg_vec = np.asarray(bg_rgb, dtype=np.float32).reshape(1, 3)
+    p75_matte_dist = float(np.percentile(np.linalg.norm(comp_rgb.astype(np.float32) - bg_vec, axis=1), 75))
+    if size >= 16 and solid_px >= 12 and mean_alpha >= 175.0 and p75_matte_dist >= 24.0:
+        return True
+
+    return False
+
+
+def _clean_cell_stray_alpha_islands(
+    cell_im: Image.Image,
+    *,
+    mode: str | bool = "auto",
+    bg_rgb: np.ndarray | tuple[float, float, float] = (27.0, 30.0, 36.0),
+    return_stats: bool = False,
+) -> Image.Image | tuple[Image.Image, dict]:
+    """Clean BiRefNet matting specks on a sprite cell while protecting sparks, lightning, and crisp props in `auto` mode."""
+    norm_mode = normalize_island_cleanup_mode(mode)
+    empty_stats = {"mode": norm_mode, "islands_removed": 0, "pixels_removed": 0, "detached_preserved": 0}
+    if norm_mode == "off":
+        return (cell_im, empty_stats) if return_stats else cell_im
+
     arr = np.asarray(cell_im.convert("RGBA"), dtype=np.uint8)
     fg = arr[:, :, 3] > 24
     if int(fg.sum()) < 32:
-        return cell_im
+        return (cell_im, empty_stats) if return_stats else cell_im
     labeled, num_feat = ndimage.label(fg)
     if num_feat <= 1:
-        return cell_im
+        return (cell_im, empty_stats) if return_stats else cell_im
+
     sizes = np.bincount(labeled.ravel())
     sizes[0] = 0
     main_area = int(sizes.max())
     thresh = max(80, math.ceil(main_area * 0.0055))
-    tiny = (sizes > 0) & (sizes < thresh) & (sizes < main_area)
-    if not tiny.any():
-        return cell_im
+    bg_arr = np.asarray(bg_rgb, dtype=np.float32).reshape(3)
+
+    drop_ids: list[int] = []
+    preserved_count = 0
+    for cid in range(1, num_feat + 1):
+        sz = int(sizes[cid])
+        if sz <= 0 or sz >= main_area or sz >= thresh:
+            continue
+        if norm_mode == "auto":
+            cmask = labeled == cid
+            if _is_intentional_detached_detail(arr[:, :, :3][cmask], arr[:, :, 3][cmask], bg_arr):
+                preserved_count += 1
+                continue
+        drop_ids.append(cid)
+
+    if not drop_ids:
+        stats = {"mode": norm_mode, "islands_removed": 0, "pixels_removed": 0, "detached_preserved": preserved_count}
+        return (cell_im, stats) if return_stats else cell_im
+
+    drop_lut = np.zeros(num_feat + 1, dtype=bool)
+    drop_lut[drop_ids] = True
+    drop_mask = drop_lut[labeled]
+    dilated_drop = ndimage.binary_dilation(drop_mask, iterations=2) & (arr[:, :, 3] > 0) & (arr[:, :, 3] <= 24)
+    full_clear = drop_mask | dilated_drop
+    px_removed = int(full_clear.sum())
+
     cleaned = arr.copy()
-    drop_mask = tiny[labeled]
-    cleaned[drop_mask] = 0
-    dilated_drop = ndimage.binary_dilation(drop_mask, iterations=2) & (cleaned[:, :, 3] <= 24)
-    cleaned[dilated_drop] = 0
-    return Image.fromarray(cleaned, mode="RGBA")
+    cleaned[full_clear] = 0
+    out_im = Image.fromarray(cleaned, mode="RGBA")
+    stats = {
+        "mode": norm_mode,
+        "islands_removed": len(drop_ids),
+        "pixels_removed": px_removed,
+        "detached_preserved": preserved_count,
+    }
+    return (out_im, stats) if return_stats else out_im
 
 
 def select_evenly(files: list[Path], count: int) -> list[Path]:
@@ -378,7 +468,9 @@ def pack_animation(
     trim_pack: bool = False,
     atlas_padding: int = 2,
     power_of_two: bool = False,
+    clean_stray_islands: str | bool = "auto",
 ) -> dict:
+    clean_mode = normalize_island_cleanup_mode(clean_stray_islands)
     raw_files = sorted([p for p in frames_dir.iterdir() if p.is_file() and p.suffix.lower() in (".png", ".jpg", ".jpeg")])
     if not raw_files:
         raise FileNotFoundError(f"No frame images found in {frames_dir}")
@@ -413,6 +505,7 @@ def pack_animation(
         rgba_unique: list[Image.Image] = []
         bboxes: list[tuple[int, int, int, int]] = []
         temporal_matting_stats: dict | None = None
+        bg_est_shared = np.array([27.0, 30.0, 36.0], dtype=np.float32)
 
         if cutout == "birefnet":
             raw_rgbs: list[np.ndarray] = []
@@ -423,7 +516,8 @@ def pack_animation(
                 alpha_im = predict_alpha_birefnet(rgb_in, model_path=model_path, session=session)
                 raw_probs.append(np.asarray(alpha_im, dtype=np.float32) / 255.0)
 
-            bg_est = estimate_matte_rgb(raw_rgbs[0], (raw_probs[0] * 255.0).astype(np.uint8)) if raw_rgbs else np.array([27.0, 30.0, 36.0], dtype=np.float32)
+            bg_est = estimate_matte_rgb(raw_rgbs[0], (raw_probs[0] * 255.0).astype(np.uint8)) if raw_rgbs else bg_est_shared
+            bg_est_shared = bg_est.copy()
             tm_mode = str(temporal_matting or "auto").strip().lower()
             if tm_mode not in ("none", "off", "disabled") and len(raw_rgbs) >= 3:
                 try:
@@ -441,7 +535,8 @@ def pack_animation(
                 refined_alphas = [np.clip(np.rint(p * 255.0), 0, 255).astype(np.uint8) for p in raw_probs]
 
             for fpath, rgb_arr, alpha_arr in zip(unique_files, raw_rgbs, refined_alphas):
-                alpha_arr = remove_tiny_islands(alpha_arr, cutoff=24)
+                if clean_mode != "off":
+                    alpha_arr = remove_tiny_islands(alpha_arr, cutoff=24)
                 alpha_arr[alpha_arr < 12] = 0
                 bg_rgb = estimate_matte_rgb(rgb_arr, alpha_arr)
                 alpha_arr = punch_interior_matte_pockets(rgb_arr, alpha_arr, bg_rgb, tol=22, min_area_frac=0.0025)
@@ -512,6 +607,10 @@ def pack_animation(
     canonical_foot_y_used: int | None = None
 
     unique_cells: list[Image.Image] = []
+    uncleaned_unique_cells: list[Image.Image] = []
+    total_islands_removed = 0
+    total_pixels_removed = 0
+    total_detached_preserved = 0
     if pixel_art_grid > 0:
         try:
             from studio_runtime import pixel_editor as _pe  # noqa: PLC0415
@@ -548,17 +647,24 @@ def pack_animation(
         )
         for crop_px in q_crops:
             if cutout == "birefnet":
-                cpx_arr = np.asarray(crop_px.convert("RGBA"), dtype=np.uint8).copy()
-                if (cpx_arr[:, :, 3] > 127).any():
-                    cpx_arr[:, :, 3] = remove_tiny_islands(cpx_arr[:, :, 3], cutoff=127)
-                    cpx_arr[cpx_arr[:, :, 3] == 0, :3] = 0
-                    crop_px = Image.fromarray(cpx_arr, "RGBA")
+                if clean_mode != "off":
+                    cpx_arr = np.asarray(crop_px.convert("RGBA"), dtype=np.uint8).copy()
+                    if (cpx_arr[:, :, 3] > 127).any():
+                        cpx_arr[:, :, 3] = remove_tiny_islands(cpx_arr[:, :, 3], cutoff=127)
+                        cpx_arr[cpx_arr[:, :, 3] == 0, :3] = 0
+                        crop_px = Image.fromarray(cpx_arr, "RGBA")
                 crop_px = _pe.fill_interior_holes(crop_px, max_hole_frac=0.04)
             cell_g = Image.new("RGBA", (pixel_art_grid, pixel_art_grid), (0, 0, 0, 0))
             _alpha_composite_clipped(cell_g, crop_px, ox_g, oy_g)
-            cell = cell_g.resize((cell_size, cell_size), Image.Resampling.NEAREST) if cell_size != pixel_art_grid else cell_g
-            if cutout == "birefnet":
-                cell = _clean_cell_stray_alpha_islands(cell)
+            raw_cell = cell_g.resize((cell_size, cell_size), Image.Resampling.NEAREST) if cell_size != pixel_art_grid else cell_g
+            uncleaned_unique_cells.append(raw_cell)
+            if cutout == "birefnet" and clean_mode != "off":
+                cell, c_st = _clean_cell_stray_alpha_islands(raw_cell, mode=clean_mode, bg_rgb=bg_est_shared, return_stats=True)  # type: ignore[misc]
+                total_islands_removed += int(c_st["islands_removed"])
+                total_pixels_removed += int(c_st["pixels_removed"])
+                total_detached_preserved += int(c_st["detached_preserved"])
+            else:
+                cell = raw_cell
             unique_cells.append(cell)
     else:
         max_span = max(16, cell_size - pad_margin * 2)
@@ -591,32 +697,43 @@ def pack_animation(
             crop_arr = np.asarray(frame.crop((u_x0, u_y0, u_x1, u_y1)), dtype=np.uint8)
             rs_rgb, rs_a = resize_premultiplied_rgba(crop_arr[:, :, :3], crop_arr[:, :, 3], (tw, th))
             crop = Image.fromarray(np.dstack([rs_rgb, rs_a]), mode="RGBA")
-            cell = Image.new("RGBA", (cell_size, cell_size), (0, 0, 0, 0))
-            _alpha_composite_clipped(cell, crop, ox, oy)
-            if cutout == "birefnet":
-                cell = _clean_cell_stray_alpha_islands(cell)
+            raw_cell = Image.new("RGBA", (cell_size, cell_size), (0, 0, 0, 0))
+            _alpha_composite_clipped(raw_cell, crop, ox, oy)
+            uncleaned_unique_cells.append(raw_cell)
+            if cutout == "birefnet" and clean_mode != "off":
+                cell, c_st = _clean_cell_stray_alpha_islands(raw_cell, mode=clean_mode, bg_rgb=bg_est_shared, return_stats=True)  # type: ignore[misc]
+                total_islands_removed += int(c_st["islands_removed"])
+                total_pixels_removed += int(c_st["pixels_removed"])
+                total_detached_preserved += int(c_st["detached_preserved"])
+            else:
+                cell = raw_cell
             unique_cells.append(cell)
 
     unique_raw_indices = [raw_index_by_path[fp] for fp in unique_files]
     if pingpong and len(unique_cells) >= 3:
-        cell_frames = unique_cells + list(reversed(unique_cells[1:-1]))
-        cell_frames = cell_frames[:target_frames]
+        cell_frames = (unique_cells + list(reversed(unique_cells[1:-1])))[:target_frames]
+        raw_cell_frames = (uncleaned_unique_cells + list(reversed(uncleaned_unique_cells[1:-1])))[:target_frames]
         cell_source_indices = (unique_raw_indices + list(reversed(unique_raw_indices[1:-1])))[:target_frames]
     elif fold_recovery and len(unique_cells) >= 3:
         rec_needed = max(0, target_frames - len(unique_cells))
         if rec_needed > 0:
             rev_indices = [int(round(x)) for x in np.linspace(len(unique_cells) - 2, 0, rec_needed)]
             cell_frames = unique_cells + [unique_cells[idx] for idx in rev_indices]
+            raw_cell_frames = uncleaned_unique_cells + [uncleaned_unique_cells[idx] for idx in rev_indices]
             cell_source_indices = unique_raw_indices + [unique_raw_indices[idx] for idx in rev_indices]
         else:
             cell_frames = unique_cells[:target_frames]
+            raw_cell_frames = uncleaned_unique_cells[:target_frames]
             cell_source_indices = unique_raw_indices[:target_frames]
     else:
         cell_frames = unique_cells
+        raw_cell_frames = uncleaned_unique_cells
         cell_source_indices = unique_raw_indices
 
     if loop and not pingpong and close_cyclic_loop and len(cell_frames) >= 6:
         cell_frames = _close_cyclic_loop_seam(cell_frames, blend_frames=2, pixel_art_grid=pixel_art_grid)
+        if total_pixels_removed > 0:
+            raw_cell_frames = _close_cyclic_loop_seam(raw_cell_frames, blend_frames=2, pixel_art_grid=pixel_art_grid)
 
     n_frames = len(cell_frames)
     cols = max(1, min(cols, n_frames))
@@ -676,12 +793,30 @@ def pack_animation(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     sheet_path = out_dir / f"{name}_sheet.png"
+    uncleaned_sheet_path = out_dir / f"{name}_sheet_uncleaned.png"
     gif_path = out_dir / f"{name}_preview.gif"
     board_path = out_dir / f"{name}_frames_board.png"
     chk_bg = make_checkerboard(cell_size, cell_size, step=max(12, cell_size // 16)).convert("RGBA")
 
     def _write_sheet() -> None:
         sheet.save(sheet_path, "PNG")
+        if total_pixels_removed > 0:
+            if trim_pack:
+                try:
+                    from studio_runtime import atlas_packer as _ap_u  # noqa: PLC0415
+                except ImportError:
+                    import atlas_packer as _ap_u  # type: ignore[no-redef]
+                raw_sheet, _ = _ap_u.pack_trimmed_atlas(
+                    raw_cell_frames,
+                    padding=max(0, int(atlas_padding)),
+                    power_of_two=bool(power_of_two),
+                )
+            else:
+                raw_sheet = Image.new("RGBA", (cols * cell_size, rows * cell_size), (0, 0, 0, 0))
+                for r_idx, r_cell in enumerate(raw_cell_frames):
+                    rr, rc = divmod(r_idx, cols)
+                    raw_sheet.alpha_composite(r_cell, (rc * cell_size, rr * cell_size))
+            raw_sheet.save(uncleaned_sheet_path, "PNG")
 
     def _write_gif() -> None:
         gif_frames: list[Image.Image] = []
@@ -745,6 +880,14 @@ def pack_animation(
         "loop": bool(loop or pingpong),
         "anchor": anchor,
         "unionBbox": [u_x0, u_y0, u_x1, u_y1],
+        **({"uncleanedSpriteSheet": uncleaned_sheet_path.name} if total_pixels_removed > 0 else {}),
+        "alphaIslandCleanup": {
+            "mode": clean_mode,
+            "islandsRemoved": total_islands_removed,
+            "pixelsRemoved": total_pixels_removed,
+            "detachedDetailsPreserved": total_detached_preserved,
+            "uncleanedSheet": uncleaned_sheet_path.name if total_pixels_removed > 0 else None,
+        },
         **({"canonicalScale": round(canonical_scale_used, 5), "canonicalFootY": canonical_foot_y_used} if canonical_scale_used is not None else {}),
         **({"temporalMatting": temporal_matting_stats} if temporal_matting_stats is not None else {}),
         **({"trimmedAtlas": True, "atlasWidth": sheet.width, "atlasHeight": sheet.height, "atlasPacking": atlas_pack_info} if atlas_pack_info is not None else {}),
@@ -779,6 +922,12 @@ def main() -> int:
     parser.add_argument("--trim-pack", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--atlas-padding", type=int, default=2)
     parser.add_argument("--power-of-two", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument(
+        "--clean-stray-islands",
+        choices=["auto", "off", "strict"],
+        default="auto",
+        help="Cell alpha island cleanup: auto (keeps sparks/lightning/props, strips matte ghosts), off (raw), or strict",
+    )
     args = parser.parse_args()
 
     pack_animation(
@@ -800,6 +949,7 @@ def main() -> int:
         trim_pack=args.trim_pack,
         atlas_padding=args.atlas_padding,
         power_of_two=args.power_of_two,
+        clean_stray_islands=args.clean_stray_islands,
     )
     return 0
 

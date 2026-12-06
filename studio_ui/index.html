@@ -764,6 +764,15 @@
               </select>
             </div>
 
+            <div>
+              <label class="field-label" for="animCleanIslandsSel" title="Auto keeps sparks, lightning, and crisp props while stripping faint matte ghosts (and saves _sheet_uncleaned.png whenever anything is cleaned)">Detached Sparks / Alpha Cleanup</label>
+              <select class="input" id="animCleanIslandsSel">
+                <option value="auto" selected>Auto (Keep Sparks &amp; Props)</option>
+                <option value="off">Off (Raw Cutout)</option>
+                <option value="strict">Strict (Strip Small Islands)</option>
+              </select>
+            </div>
+
             <div class="full-span" id="animEndKeyframeRow" style="display:none">
               <div style="display:flex;gap:12px;align-items:center">
                 <div class="preview-thumb-box" id="animEndPreview"><span class="field-hint">End</span></div>
