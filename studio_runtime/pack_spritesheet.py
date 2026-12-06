@@ -358,6 +358,7 @@ def pack_animation(
     raw_files = sorted([p for p in frames_dir.iterdir() if p.is_file() and p.suffix.lower() in (".png", ".jpg", ".jpeg")])
     if not raw_files:
         raise FileNotFoundError(f"No frame images found in {frames_dir}")
+    raw_index_by_path = {p: idx for idx, p in enumerate(raw_files)}
 
     raw_cache: dict[Path, Image.Image] = {}
     try:
@@ -568,18 +569,23 @@ def pack_animation(
             _alpha_composite_clipped(cell, crop, ox, oy)
             unique_cells.append(cell)
 
+    unique_raw_indices = [raw_index_by_path[fp] for fp in unique_files]
     if pingpong and len(unique_cells) >= 3:
         cell_frames = unique_cells + list(reversed(unique_cells[1:-1]))
         cell_frames = cell_frames[:target_frames]
+        cell_source_indices = (unique_raw_indices + list(reversed(unique_raw_indices[1:-1])))[:target_frames]
     elif fold_recovery and len(unique_cells) >= 3:
         rec_needed = max(0, target_frames - len(unique_cells))
         if rec_needed > 0:
             rev_indices = [int(round(x)) for x in np.linspace(len(unique_cells) - 2, 0, rec_needed)]
             cell_frames = unique_cells + [unique_cells[idx] for idx in rev_indices]
+            cell_source_indices = unique_raw_indices + [unique_raw_indices[idx] for idx in rev_indices]
         else:
             cell_frames = unique_cells[:target_frames]
+            cell_source_indices = unique_raw_indices[:target_frames]
     else:
         cell_frames = unique_cells
+        cell_source_indices = unique_raw_indices
 
     if loop and not pingpong and close_cyclic_loop and len(cell_frames) >= 6:
         cell_frames = _close_cyclic_loop_seam(cell_frames, blend_frames=2, pixel_art_grid=pixel_art_grid)
@@ -701,6 +707,7 @@ def pack_animation(
         "frameCount": n_frames,
         "uniqueFramesProcessed": len(unique_cells),
         "rawFramesAvailable": len(raw_files),
+        "sourceFrameIndices": cell_source_indices,
         "pingpong": pingpong,
         "returnToStart": fold_recovery,
         "trimStatic": trim_static,

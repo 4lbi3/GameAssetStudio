@@ -1,12 +1,14 @@
 {
   "id": "minimax_h3_fl2va_audio",
-  "name": "MiniMax H3 FL2VA + Synced Stereo Audio (Reference API Template)",
-  "description": "ComfyUI Export (API) template for MiniMax H3 First/Last Frame to Video with native stereo audio output (`SaveImage` + `SaveAudio`). Customize checkpoint names or drop your own exported H3 workflow in Studio.",
+  "name": "MiniMax H3 ImageToVideo / FL2VA + Synced Stereo Audio (Native ComfyUI API Template)",
+  "description": "Official native ComfyUI (`comfy_extras/nodes_minimax_h3.py`) Export (API) template using `MiniMaxH3ImageToVideo` (`first_frame` + optional `last_frame`), `MiniMaxH3SigmaShift`, `VAEDecode` -> `SaveImage`, and `VAEDecodeAudio` -> `SaveAudio`.",
   "bindings": {
     "start_image_node": "4",
     "end_image_node": "6",
     "prompt_node": "7",
-    "negative_node": "5"
+    "negative_node": "5",
+    "frame_output_node": "11",
+    "audio_output_node": "14"
   },
   "prompt": {
     "1": {
@@ -59,16 +61,16 @@
       }
     },
     "7": {
-      "class_type": "MiniMaxH3FirstLastFrameToVideo",
+      "class_type": "MiniMaxH3ImageToVideo",
       "inputs": {
         "clip": ["2", 0],
         "vae": ["3", 0],
         "prompt": "{{PROMPT}}",
-        "first_frame": ["4", 0],
-        "last_frame": ["6", 0],
         "width": "{{WIDTH}}",
         "height": "{{HEIGHT}}",
-        "length": "{{FRAMES}}"
+        "length": "{{FRAMES}}",
+        "first_frame": ["4", 0],
+        "last_frame": ["6", 0]
       }
     },
     "8": {

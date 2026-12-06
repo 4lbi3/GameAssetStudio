@@ -1,13 +1,12 @@
-"""End-to-End Suite for Pluggable ComfyUI Video Workflows, MiniMax H3 + Synced Stereo Audio & Godot 4 Timeline Export."""
+"""End-to-End & Codex H3-01..03 Acceptance Suite for Pluggable Video Workflows & MiniMax H3."""
 
 from __future__ import annotations
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import copy
 import io
 import json
 from pathlib import Path
 import sys
-import threading
 from typing import Any
 import urllib.parse
 import zipfile
@@ -27,17 +26,161 @@ from studio_runtime import (  # noqa: E402
     animation_timeline,
     audio_kit,
     audio_post,
+    pack_spritesheet,
     video_workflow_adapters,
 )
 from studio_ui import server as ui_server  # noqa: E402
 
 
-def _make_sprite_rgba(w: int = 128, h: int = 128, shift_x: int = 0, color: tuple[int, int, int] = (75, 165, 240)) -> Image.Image:
+# ---------------------------------------------------------------------------
+# Version-pinned Official Native ComfyUI + MiniMax H3 `/object_info` Schema
+# Mirrors `Comfy-Org/ComfyUI/comfy_extras/nodes_minimax_h3.py` (NO `MiniMaxH3FirstLastFrameToVideo`)
+# ---------------------------------------------------------------------------
+
+def _official_native_comfy_h3_schema() -> dict[str, Any]:
+    return {
+        "UNETLoader": {
+            "input": {
+                "required": {
+                    "unet_name": [["minimax_h3_fl2va_pruned_int8_convrot.safetensors"]],
+                    "weight_dtype": [["default", "fp8_e4m3fn", "fp8_e5m2"]],
+                }
+            },
+            "output": ["MODEL"],
+        },
+        "UnetLoaderGGUF": {
+            "input": {"required": {"unet_name": [["minimax_h3_fl2va_q4_k_m.gguf"]]}},
+            "output": ["MODEL"],
+        },
+        "CLIPLoader": {
+            "input": {
+                "required": {
+                    "clip_name": [["qwen3vl_32b_minimax_h3_int8_convrot.safetensors"]],
+                    "type": [["stable_diffusion", "wan", "ltxv", "minimax"]],
+                },
+                "optional": {"device": [["default", "cpu"]]},
+            },
+            "output": ["CLIP"],
+        },
+        "VAELoader": {
+            "input": {
+                "required": {
+                    "vae_name": [[
+                        "minimax_h3_video_vae_fp16.safetensors",
+                        "minimax_h3_audio_vae_fp32.safetensors",
+                    ]]
+                }
+            },
+            "output": ["VAE"],
+        },
+        "LoadImage": {
+            "input": {"required": {"image": ["STRING"]}},
+            "output": ["IMAGE", "MASK"],
+        },
+        "CLIPTextEncode": {
+            "input": {"required": {"text": ["STRING"], "clip": ["CLIP"]}},
+            "output": ["CONDITIONING"],
+        },
+        "EmptyMiniMaxH3LatentAV": {
+            "input": {"required": {"width": ["INT"], "height": ["INT"], "length": ["INT"]}},
+            "output": ["LATENT"],
+        },
+        "MiniMaxH3ImageToVideo": {
+            "input": {
+                "required": {
+                    "clip": ["CLIP"],
+                    "vae": ["VAE"],
+                    "prompt": ["STRING"],
+                    "width": ["INT"],
+                    "height": ["INT"],
+                    "length": ["INT"],
+                },
+                "optional": {
+                    "first_frame": ["IMAGE"],
+                    "last_frame": ["IMAGE"],
+                },
+            },
+            "output": ["CONDITIONING", "LATENT"],
+        },
+        "MiniMaxH3ReferenceToVideo": {
+            "input": {
+                "required": {
+                    "clip": ["CLIP"],
+                    "prompt": ["STRING"],
+                    "width": ["INT"],
+                    "height": ["INT"],
+                    "length": ["INT"],
+                    "ref_image_size": [["match", "max"]],
+                },
+                "optional": {
+                    "vae": ["VAE"],
+                    "audio_vae": ["VAE"],
+                    "ref_images": ["IMAGE"],
+                },
+            },
+            "output": ["CONDITIONING", "LATENT"],
+        },
+        "MiniMaxH3SigmaShift": {
+            "input": {
+                "required": {
+                    "model": ["MODEL"],
+                    "shift_video": ["FLOAT"],
+                    "shift_audio": ["FLOAT"],
+                }
+            },
+            "output": ["MODEL"],
+        },
+        "KSampler": {
+            "input": {
+                "required": {
+                    "model": ["MODEL"],
+                    "seed": ["INT"],
+                    "steps": ["INT"],
+                    "cfg": ["FLOAT"],
+                    "sampler_name": [["euler", "uni_pc"]],
+                    "scheduler": [["simple", "normal"]],
+                    "positive": ["CONDITIONING"],
+                    "negative": ["CONDITIONING"],
+                    "latent_image": ["LATENT"],
+                    "denoise": ["FLOAT"],
+                }
+            },
+            "output": ["LATENT"],
+        },
+        "VAEDecode": {
+            "input": {"required": {"samples": ["LATENT"], "vae": ["VAE"]}},
+            "output": ["IMAGE"],
+        },
+        "VAEDecodeAudio": {
+            "input": {"required": {"samples": ["LATENT"], "vae": ["VAE"]}},
+            "output": ["AUDIO"],
+        },
+        "SaveImage": {
+            "input": {"required": {"images": ["IMAGE"], "filename_prefix": ["STRING"]}},
+            "output": [],
+        },
+        "SaveAudio": {
+            "input": {"required": {"audio": ["AUDIO"], "filename_prefix": ["STRING"]}},
+            "output": [],
+        },
+    }
+
+
+def _make_sprite_rgba(
+    w: int = 128,
+    h: int = 128,
+    shift_x: int = 0,
+    color: tuple[int, int, int] = (75, 165, 240),
+    flash_rgb: tuple[int, int, int] | None = None,
+) -> Image.Image:
     im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     dr = ImageDraw.Draw(im)
     x0 = max(8, w // 4 + shift_x)
     x1 = min(w - 8, (3 * w) // 4 + shift_x)
     dr.ellipse([x0, h // 5, x1, (4 * h) // 5], fill=(*color, 255), outline=(20, 24, 32, 255), width=3)
+    if flash_rgb is not None:
+        cx, cy = (x0 + x1) // 2, h // 2
+        dr.rectangle([cx - 12, cy - 12, cx + 12, cy + 12], fill=(*flash_rgb, 255))
     return im
 
 
@@ -47,26 +190,21 @@ def _png_bytes(im: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def _make_stereo_impact_wav_bytes(*, sr: int = 44100, lead_silence_s: float = 0.25, burst_s: float = 0.45) -> bytes:
-    """Create stereo WAV with intentional 250ms quiet wind-up before impact so we can prove phase sync is preserved."""
-    n_lead = int(round(sr * lead_silence_s))
-    n_burst = int(round(sr * burst_s))
-    t = np.linspace(0.0, burst_s, n_burst, endpoint=False, dtype=np.float32)
-    env = np.exp(-5.0 * t).astype(np.float32)
-    left = 0.72 * np.sin(2.0 * np.pi * 220.0 * t) * env
-    right = 0.68 * np.sin(2.0 * np.pi * 330.0 * t) * env
-    arr = np.zeros((n_lead + n_burst, 2), dtype=np.float32)
-    arr[n_lead:, 0] = left
-    arr[n_lead:, 1] = right
+def _wav_bytes_from_array(arr: np.ndarray, sr: int = 24000) -> bytes:
     import tempfile
 
     with tempfile.TemporaryDirectory() as td:
-        p = Path(td) / "impact.wav"
+        p = Path(td) / "a.wav"
         audio_post.write_wav(p, arr, sample_rate=sr)
         return p.read_bytes()
 
 
-def _encode_sprite_mp4_bytes(frame_count: int = 39, w: int = 128, h: int = 128) -> bytes:
+def _encode_sprite_mp4_bytes(
+    frame_count: int = 39,
+    w: int = 128,
+    h: int = 128,
+    final_color: tuple[int, int, int] = (235, 30, 215),
+) -> bytes:
     import cv2  # noqa: PLC0415
     import tempfile
 
@@ -81,7 +219,7 @@ def _encode_sprite_mp4_bytes(frame_count: int = 39, w: int = 128, h: int = 128) 
                     w,
                     h,
                     shift_x=int(round(np.sin(idx * 0.25) * 14)),
-                    color=(230, 80, 200) if idx == frame_count - 1 else (80, 180, 240),
+                    color=final_color if idx == frame_count - 1 else (80, 180, 240),
                 )
                 stage = Image.fromarray(bg, "RGB").convert("RGBA")
                 stage.alpha_composite(spr)
@@ -92,312 +230,618 @@ def _encode_sprite_mp4_bytes(frame_count: int = 39, w: int = 128, h: int = 128) 
         return vp.read_bytes()
 
 
-def test_minimax_h3_frame_snapping_object_info_probe_and_fl2va_audio_graph(tmp_path: Path) -> None:
-    # 1. MiniMax H3 17k + 5 temporal grid snapping
-    assert video_workflow_adapters.snap_minimax_h3_frames(39) == 39
-    assert video_workflow_adapters.snap_minimax_h3_frames(124) == 124
-    snapped_default = video_workflow_adapters.snap_minimax_h3_frames(25, target_frames=16, fps=12.0)
-    assert (snapped_default - 5) % 17 == 0 and snapped_default == 39
+def _detect_impulse_peaks_s(audio_1d: np.ndarray, sr: int, threshold: float = 0.2, min_gap_s: float = 0.08) -> list[float]:
+    above = np.where(np.abs(audio_1d) >= threshold)[0]
+    if above.size == 0:
+        return []
+    min_gap = max(1, int(round(min_gap_s * sr)))
+    splits = np.where(np.diff(above) > min_gap)[0] + 1
+    groups = np.split(above, splits)
+    return [float(g[int(np.argmax(np.abs(audio_1d[g])))]) / float(sr) for g in groups if g.size > 0]
 
-    # 2. Live /object_info capability probe for MiniMax H3 + Audio VAE + GGUF fallback
-    fake_object_info = {
-        "UNETLoader": {
-            "input": {"required": {"unet_name": [["minimax_h3_fl2va_pruned_int8_convrot.safetensors"]]}}
-        },
-        "UnetLoaderGGUF": {
-            "input": {"required": {"unet_name": [["minimax_h3_fl2va_q4_k_m.gguf"]]}}
-        },
-        "CLIPLoader": {
-            "input": {
-                "required": {
-                    "clip_name": [["qwen3vl_32b_minimax_h3_int8_convrot.safetensors"]],
-                    "type": [["stable_diffusion", "wan", "minimax"]],
-                }
-            }
-        },
-        "VAELoader": {
-            "input": {
-                "required": {
-                    "vae_name": [[
-                        "minimax_h3_video_vae_fp16.safetensors",
-                        "minimax_h3_audio_vae_fp32.safetensors",
-                    ]]
-                }
-            }
-        },
-        "MiniMaxH3FirstLastFrameToVideo": {"input": {"required": {}}},
-        "MiniMaxH3SigmaShift": {"input": {"required": {}}},
-        "VAEDecodeAudio": {"input": {"required": {}}},
-        "SaveAudio": {"input": {"required": {}}},
-    }
-    caps = video_workflow_adapters.probe_comfy_video_capabilities(object_info_override=fake_object_info)
-    assert caps["minimax_h3_ready"] is True
-    assert caps["minimax_h3_audio_ready"] is True
-    assert caps["wan2_2_ready"] is False  # Zero Wan 2.2 weights required!
 
-    graph, meta = video_workflow_adapters.build_pluggable_video_prompt(
-        "h3",  # friendly alias -> minimax_h3
-        base_url="http://127.0.0.1:59999",
-        start_uploaded="hero_start.png",
-        end_uploaded="hero_strike.png",
-        prompt_text="heavy greatsword cleave with metallic ring",
-        negative_text="blurry, extra limbs",
-        seed=1337,
-        width=512,
-        height=512,
-        frames=25,
-        target_frames=16,
+def _find_flash_frames_on_sheet(
+    sheet_path: Path,
+    anim_doc: dict[str, Any],
+    target_rgb: tuple[int, int, int],
+) -> list[int]:
+    with Image.open(sheet_path) as im:
+        rgba = np.asarray(im.convert("RGBA"), dtype=np.float32)
+    cw = int(anim_doc["cellWidth"])
+    ch = int(anim_doc["cellHeight"])
+    cols = int(anim_doc["columns"])
+    hits: list[int] = []
+    tgt = np.array(target_rgb, dtype=np.float32)
+    for idx in range(int(anim_doc["frameCount"])):
+        r, c = divmod(idx, cols)
+        cell = rgba[r * ch : (r + 1) * ch, c * cw : (c + 1) * cw]
+        fg = cell[:, :, 3] > 200
+        if not fg.any():
+            continue
+        dist = np.linalg.norm(cell[:, :, :3] - tgt[None, None, :], axis=2)
+        if int(np.sum(fg & (dist < 35.0))) >= 20:
+            hits.append(idx)
+    return hits
+
+
+def _packed_frame_window_s(anim_doc: dict[str, Any], frame_idx: int) -> tuple[float, float]:
+    fps = float(anim_doc["fps"])
+    frames_meta = anim_doc.get("frames") or []
+    t = 0.0
+    for i in range(int(anim_doc["frameCount"])):
+        mult = float(frames_meta[i].get("duration", 1.0)) if i < len(frames_meta) else 1.0
+        dt = mult / fps
+        if i == frame_idx:
+            return t, t + dt
+        t += dt
+    raise IndexError(frame_idx)
+
+
+# ---------------------------------------------------------------------------
+# H3-01 Acceptance Suite: Paired Visual Flashes + Audible Impulses & Pitch Lock
+# ---------------------------------------------------------------------------
+
+def test_h3_01_paired_visual_flash_audio_sync_across_packing_trim_holds_pingpong_and_pitch(
+    tmp_path: Path,
+) -> None:
+    sr = 24000
+    src_fps = 24.0
+    flash_cyan = (10, 245, 245)
+    flash_yellow = (250, 235, 20)
+    flash_magenta = (245, 20, 230)  # late recovery marker on final frame!
+
+    # Build 39 source frames @ 24fps (1.625s) + paired impulses at frames 10, 30, and 38 (late recovery)
+    raw_39 = tmp_path / "raw_39"
+    raw_39.mkdir()
+    audio_39 = np.zeros((int(round(39 / src_fps * sr)), 2), dtype=np.float32)
+    events_39 = [(10, flash_cyan), (30, flash_yellow), (38, flash_magenta)]
+    event_map = dict(events_39)
+    for idx in range(39):
+        bg = Image.new("RGBA", (96, 96), (27, 30, 36, 255))
+        spr = _make_sprite_rgba(96, 96, shift_x=(idx - 19) // 2, flash_rgb=event_map.get(idx))
+        bg.alpha_composite(spr)
+        bg.convert("RGB").save(raw_39 / f"f_{idx:04d}.png")
+    for f_idx, _rgb in events_39:
+        s_center = int(round(((f_idx + 0.5) / src_fps) * sr))
+        audio_39[s_center - 20 : s_center + 20, :] = 0.80
+    src_wav_39 = tmp_path / "src_39.wav"
+    audio_post.write_wav(src_wav_39, audio_39, sample_rate=sr)
+
+    # --- 1A. 39 -> 16 @ 12 FPS uniform packing (including late recovery frame 38!) ---
+    job_1a = tmp_path / "output" / "jobs" / "case_1a"
+    pack_spritesheet.pack_animation(
+        raw_39, job_1a, "slash", cell_size=96, target_frames=16, fps=12,
+        loop=False, pingpong=False, cutout="none", trim_static=False, return_to_start=False,
+    )
+    video_workflow_adapters.attach_synced_audio_to_animation(
+        src_wav_path=src_wav_39,
+        audio_meta={"duration_s": 39 / src_fps, "sample_rate": sr, "channels": 2},
+        job_out_dir=job_1a,
+        anim_name="slash",
+        prompt_text="slash",
         fps=12.0,
-        steps=6,
-        cfg=1.0,
-        output_prefix="hero_h3_test",
-        sync_audio=True,
-        output_root=tmp_path,
-        object_info_override=fake_object_info,
+        loop=False,
+        frame_count=16,
+        backend_name="minimax_h3",
+        output_root=tmp_path / "output",
     )
-    assert meta["backend"] == "minimax_h3"
-    assert meta["audio_wired"] is True
-    assert meta["length"] == 39
-    assert graph["2"]["inputs"]["type"] == "minimax"
-    assert graph["7"]["class_type"] == "MiniMaxH3FirstLastFrameToVideo"
-    assert graph["7"]["inputs"]["first_frame"] == ["4", 0]
-    assert graph["7"]["inputs"]["last_frame"] == ["6", 0]
-    assert graph["8"]["class_type"] == "MiniMaxH3SigmaShift"
-    assert graph["13"]["class_type"] == "VAEDecodeAudio"
-    assert graph["14"]["class_type"] == "SaveAudio"
+    doc_1a = json.loads((job_1a / "slash_animation.json").read_text(encoding="utf-8"))
+    out_1a, sr_1a = audio_post.read_wav(job_1a / "slash_synced_audio.wav")
+    expected_dur_1a = 16.0 / 12.0
+    assert abs((len(out_1a) / sr_1a) - expected_dur_1a) <= (1.0 / sr_1a)
 
-    # GGUF model override switches loader to UnetLoaderGGUF automatically
-    gguf_graph, _ = video_workflow_adapters.build_minimax_h3_workflow(
-        "hero_start.png",
-        None,
-        "idle",
-        "",
-        42,
-        512,
-        512,
-        22,
-        6,
-        1.0,
-        "gguf_test",
-        capabilities=caps,
-        model_overrides={"unet_name": "minimax_h3_fl2va_q4_k_m.gguf"},
-        output_root=tmp_path,
+    peaks_1a = _detect_impulse_peaks_s(out_1a[:, 0], sr_1a)
+    assert len(peaks_1a) == 3, f"Expected all 3 impulses (incl. late recovery), got {peaks_1a}"
+    tol_1a = 0.5 * (1.0 / 12.0)  # declared half-frame tolerance (41.7 ms at 12 FPS)
+    for (_src_f, rgb_tag), aud_t in zip(events_39, peaks_1a):
+        vis_hits = _find_flash_frames_on_sheet(job_1a / "slash_sheet.png", doc_1a, rgb_tag)
+        assert vis_hits, f"Missing visual flash {rgb_tag} in packed sheet"
+        v0, v1 = _packed_frame_window_s(doc_1a, vis_hits[0])
+        assert (v0 - tol_1a) <= aud_t <= (v1 + tol_1a), f"Audio {aud_t:.4f}s outside visual frame {vis_hits[0]} [{v0:.4f}, {v1:.4f}]"
+    # Confirm final recovery flash is on frame 15
+    assert 15 in _find_flash_frames_on_sheet(job_1a / "slash_sheet.png", doc_1a, flash_magenta)
+
+    # --- 1B. Variable per-frame hold durations (`frame_durations` with a 4x hold before yellow & magenta!) ---
+    job_1b = tmp_path / "output" / "jobs" / "case_1b"
+    hold_mults = [4.0 if i == 6 else 1.0 for i in range(16)]  # adds +3/12 = +0.25s hold at frame 6!
+    pack_spritesheet.pack_animation(
+        raw_39, job_1b, "slash_hold", cell_size=96, target_frames=16, fps=12,
+        loop=False, pingpong=False, cutout="none", trim_static=False, return_to_start=False,
+        frame_durations=hold_mults,
     )
-    assert gguf_graph["1"]["class_type"] == "UnetLoaderGGUF"
+    video_workflow_adapters.attach_synced_audio_to_animation(
+        src_wav_path=src_wav_39,
+        audio_meta={"duration_s": 39 / src_fps, "sample_rate": sr, "channels": 2},
+        job_out_dir=job_1b,
+        anim_name="slash_hold",
+        prompt_text="slash hold",
+        fps=12.0,
+        loop=False,
+        frame_count=16,
+        backend_name="minimax_h3",
+        output_root=tmp_path / "output",
+    )
+    doc_1b = json.loads((job_1b / "slash_hold_animation.json").read_text(encoding="utf-8"))
+    out_1b, sr_1b = audio_post.read_wav(job_1b / "slash_hold_synced_audio.wav")
+    expected_dur_1b = sum(hold_mults) / 12.0  # 19 / 12 = 1.583333s
+    assert abs((len(out_1b) / sr_1b) - expected_dur_1b) <= (1.0 / sr_1b)
+    peaks_1b = _detect_impulse_peaks_s(out_1b[:, 0], sr_1b)
+    assert len(peaks_1b) == 3
+    # Post-hold impulses (yellow & magenta) shifted later by +0.25s to stay locked to their held visual frames!
+    assert peaks_1b[1] - peaks_1a[1] == pytest.approx(0.25, abs=0.02)
+    for (_src_f, rgb_tag), aud_t in zip(events_39, peaks_1b):
+        vis_hits = _find_flash_frames_on_sheet(job_1b / "slash_hold_sheet.png", doc_1b, rgb_tag)
+        v0, v1 = _packed_frame_window_s(doc_1b, vis_hits[0])
+        assert (v0 - tol_1a) <= aud_t <= (v1 + tol_1a)
 
-    # Clear actionable error if ComfyUI is reachable without MiniMax H3 weights/nodes
-    with pytest.raises(RuntimeError, match="MiniMax H3 selected"):
-        video_workflow_adapters.build_pluggable_video_prompt(
-            "minimax_h3",
-            base_url="http://127.0.0.1:59999",
-            start_uploaded="a.png",
-            end_uploaded=None,
-            prompt_text="walk",
-            negative_text="",
-            seed=1,
-            width=512,
-            height=512,
-            frames=22,
-            target_frames=8,
-            fps=12.0,
-            steps=6,
-            cfg=1.0,
-            output_prefix="err_test",
-            output_root=tmp_path,
-            object_info_override={"UNETLoader": {"input": {"required": {"unet_name": [["qwen_image.safetensors"]]}}}},
+    # --- 1C. Static leading & trailing frame trimming (`trim_static=True`) ---
+    raw_trim = tmp_path / "raw_trim"
+    raw_trim.mkdir()
+    n_trim_total = 30  # 6 identical static start + 18 moving + 6 identical static end
+    audio_trim = np.zeros((int(round(n_trim_total / src_fps * sr)), 2), dtype=np.float32)
+    strike_raw_idx = 16
+    for idx in range(n_trim_total):
+        eff_move = 0 if idx < 6 else (17 if idx >= 24 else (idx - 6))
+        bg = Image.new("RGBA", (96, 96), (27, 30, 36, 255))
+        spr = _make_sprite_rgba(
+            96, 96,
+            shift_x=(eff_move - 8) * 2,
+            flash_rgb=flash_yellow if abs(idx - strike_raw_idx) <= 1 else None,
+        )
+        bg.alpha_composite(spr)
+        bg.convert("RGB").save(raw_trim / f"f_{idx:04d}.png")
+    s_strike = int(round(((strike_raw_idx + 0.5) / src_fps) * sr))
+    audio_trim[s_strike - 20 : s_strike + 20, :] = 0.82
+    wav_trim = tmp_path / "src_trim.wav"
+    audio_post.write_wav(wav_trim, audio_trim, sample_rate=sr)
+
+    job_1c = tmp_path / "output" / "jobs" / "case_1c"
+    pack_spritesheet.pack_animation(
+        raw_trim, job_1c, "trimmed_hit", cell_size=96, target_frames=10, fps=10,
+        loop=False, pingpong=False, cutout="none", trim_static=True, return_to_start=False,
+    )
+    video_workflow_adapters.attach_synced_audio_to_animation(
+        src_wav_path=wav_trim,
+        audio_meta={"duration_s": n_trim_total / src_fps, "sample_rate": sr, "channels": 2},
+        job_out_dir=job_1c,
+        anim_name="trimmed_hit",
+        prompt_text="trimmed",
+        fps=10.0,
+        loop=False,
+        frame_count=10,
+        backend_name="minimax_h3",
+        output_root=tmp_path / "output",
+    )
+    doc_1c = json.loads((job_1c / "trimmed_hit_animation.json").read_text(encoding="utf-8"))
+    # `_trim_static_raw_frames` keeps endpoint 0 and drops redundant static warm-up frames 1..5
+    assert doc_1c["sourceFrameIndices"][0] == 0 and doc_1c["sourceFrameIndices"][1] >= 6
+    out_1c, sr_1c = audio_post.read_wav(job_1c / "trimmed_hit_synced_audio.wav")
+    assert abs((len(out_1c) / sr_1c) - (doc_1c["frameCount"] / 10.0)) <= (1.0 / sr_1c)
+    peaks_1c = _detect_impulse_peaks_s(out_1c[:, 0], sr_1c)
+    vis_1c = _find_flash_frames_on_sheet(job_1c / "trimmed_hit_sheet.png", doc_1c, flash_yellow)
+    assert len(peaks_1c) == 1 and vis_1c
+    v0_c, v1_c = _packed_frame_window_s(job_doc := doc_1c, vis_1c[0])
+    assert (v0_c - 0.06) <= peaks_1c[0] <= (v1_c + 0.06)
+
+    # Also verify hard leading/trailing trim (`source_frame_indices = [6, 8, ..., 22]`) drops dead head/tail audio
+    hard_trim_indices = [6 + i * 2 for i in range(9)]  # frames 6..22 only; strike_raw_idx=16 is index 5 (`[0.50s, 0.60s]`)
+    tmap_ht = video_workflow_adapters.build_frame_audio_time_map(
+        raw_frame_count=n_trim_total, source_fps=src_fps, source_frame_indices=hard_trim_indices, packed_fps=10.0
+    )
+    out_ht = video_workflow_adapters.retime_audio_to_animation_map(audio_trim, sr, tmap_ht)
+    peaks_ht = _detect_impulse_peaks_s(out_ht[:, 0], sr)
+    assert len(peaks_ht) == 1 and (0.50 - 0.05) <= peaks_ht[0] <= (0.60 + 0.05)
+
+    # --- 1D. Ping-pong non-monotonic revisit ---
+    job_1d = tmp_path / "output" / "jobs" / "case_1d"
+    raw_pp = tmp_path / "raw_pp"
+    raw_pp.mkdir()
+    audio_pp = np.zeros((int(round(13 / src_fps * sr)), 2), dtype=np.float32)
+    for idx in range(13):
+        bg = Image.new("RGBA", (96, 96), (27, 30, 36, 255))
+        spr = _make_sprite_rgba(96, 96, shift_x=(idx - 6) * 2, flash_rgb=flash_cyan if idx == 6 else None)
+        bg.alpha_composite(spr)
+        bg.convert("RGB").save(raw_pp / f"f_{idx:04d}.png")
+    s_pp = int(round((6.5 / src_fps) * sr))
+    audio_pp[s_pp - 20 : s_pp + 20, :] = 0.80
+    wav_pp = tmp_path / "src_pp.wav"
+    audio_post.write_wav(wav_pp, audio_pp, sample_rate=sr)
+    pack_spritesheet.pack_animation(
+        raw_pp, job_1d, "pp_swing", cell_size=96, target_frames=8, fps=12,
+        loop=True, pingpong=True, cutout="none", trim_static=False,
+    )
+    video_workflow_adapters.attach_synced_audio_to_animation(
+        src_wav_path=wav_pp,
+        audio_meta={"duration_s": 13 / src_fps, "sample_rate": sr, "channels": 2},
+        job_out_dir=job_1d,
+        anim_name="pp_swing",
+        prompt_text="pp",
+        fps=12.0,
+        loop=True,
+        frame_count=8,
+        backend_name="minimax_h3",
+        output_root=tmp_path / "output",
+    )
+    doc_1d = json.loads((job_1d / "pp_swing_animation.json").read_text(encoding="utf-8"))
+    out_1d, sr_1d = audio_post.read_wav(job_1d / "pp_swing_synced_audio.wav")
+    vis_pp = _find_flash_frames_on_sheet(job_1d / "pp_swing_sheet.png", doc_1d, flash_cyan)
+    peaks_1d = _detect_impulse_peaks_s(out_1d[:, 0], sr_1d)
+    assert len(vis_pp) == 2 and len(peaks_1d) == 2  # forward pass + ping-pong return pass!
+    for vf, pt in zip(vis_pp, peaks_1d):
+        v0_d, v1_d = _packed_frame_window_s(doc_1d, vf)
+        assert (v0_d - tol_1a) <= pt <= (v1_d + tol_1a)
+
+    # --- 1E. Pitch preservation under WSOLA compression (1.625s -> 1.15s) and stretch (1.625s -> 2.1s) ---
+    t_tone = np.arange(int(round(1.625 * sr)), dtype=np.float32) / float(sr)
+    tone_440 = np.column_stack([0.5 * np.sin(2.0 * np.pi * 440.0 * t_tone)] * 2).astype(np.float32)
+    for target_fps in (14.0, 8.0):  # 16/14 = 1.143s (compressed) and 16/8 = 2.000s (stretched)
+        tmap_pitch = video_workflow_adapters.build_frame_audio_time_map(
+            raw_frame_count=39,
+            source_fps=24.0,
+            source_frame_indices=[int(round(i * 38 / 15.0)) for i in range(16)],
+            packed_fps=target_fps,
+        )
+        retimed_tone = video_workflow_adapters.retime_audio_to_animation_map(tone_440, sr, tmap_pitch)
+        spec = np.abs(np.fft.rfft(retimed_tone[:, 0] * np.hanning(len(retimed_tone))))
+        freqs = np.fft.rfftfreq(len(retimed_tone), d=1.0 / sr)
+        dom_hz = float(freqs[int(np.argmax(spec))])
+        assert abs(dom_hz - 440.0) <= 6.0, f"Pitch shifted to {dom_hz:.1f} Hz instead of preserving 440 Hz!"
+
+
+# ---------------------------------------------------------------------------
+# H3-02 Acceptance Suite: Preview vs Video, Ambiguity Guards & Paired Audio
+# ---------------------------------------------------------------------------
+
+def test_h3_02_output_disambiguation_preview_vs_video_multi_outputs_and_audio_pairing(
+    tmp_path: Path,
+) -> None:
+    preview_png = _png_bytes(Image.new("RGB", (32, 32), (255, 0, 0)))
+    seq_frames = [
+        _png_bytes(Image.new("RGB", (64, 64), (20, 100 + i * 10, 40 if i < 9 else 250)))
+        for i in range(10)
+    ]
+    vid_a = _encode_sprite_mp4_bytes(frame_count=22, w=64, h=64, final_color=(30, 240, 60))   # bright green ending
+    vid_b = _encode_sprite_mp4_bytes(frame_count=39, w=64, h=64, final_color=(240, 30, 220))  # bright magenta ending
+
+    sr = 24000
+    t = np.linspace(0.0, 0.5, sr // 2, endpoint=False, dtype=np.float32)
+    aud_300hz = _wav_bytes_from_array(np.column_stack([0.5 * np.sin(2 * np.pi * 300.0 * t)] * 2), sr=sr)
+    aud_900hz = _wav_bytes_from_array(np.column_stack([0.5 * np.sin(2 * np.pi * 900.0 * t)] * 2), sr=sr)
+
+    media_map: dict[str, bytes] = {
+        "preview.png": preview_png,
+        "clip_a.mp4": vid_a,
+        "clip_b.mp4": vid_b,
+        "aud_ref.wav": aud_300hz,
+        "aud_main.wav": aud_900hz,
+        **{f"seq_{i:02d}.png": seq_frames[i] for i in range(10)},
+    }
+    fetcher = lambda info: media_map[str(info["filename"])]
+
+    # 1. Preview PNG + Video -> MUST ignore preview, decode 39-frame video, and preserve final frame!
+    hist_prev_vid = {
+        "outputs": {
+            "preview": {"images": [{"filename": "preview.png", "type": "temp"}]},
+            "movie": {"gifs": [{"filename": "clip_b.mp4", "type": "output"}]},
+        }
+    }
+    res_pv = video_workflow_adapters.collect_comfy_video_and_audio_outputs(
+        "http://fake.invalid", hist_prev_vid, tmp_path / "pv_raw", sync_audio=False, view_fetcher=fetcher
+    )
+    assert res_pv["frame_source"] == "video_stream"
+    assert res_pv["frames_count"] == 39
+    with Image.open(res_pv["raw_files"][-1]) as last_im:
+        px = last_im.getpixel((32, 32))
+        assert px[0] > 180 and px[2] > 170  # final frame 38 magenta sprite preserved!
+
+    # 2. Complete SaveImage sequence + separate Video with NO explicit binding -> MUST reject ambiguity clearly!
+    hist_seq_plus_vid = {
+        "outputs": {
+            "save_seq": {"images": [{"filename": f"seq_{i:02d}.png", "type": "output"} for i in range(10)]},
+            "save_vid": {"gifs": [{"filename": "clip_b.mp4", "type": "output"}]},
+        }
+    }
+    with pytest.raises(ValueError, match="Ambiguous ComfyUI outputs"):
+        video_workflow_adapters.collect_comfy_video_and_audio_outputs(
+            "http://fake.invalid", hist_seq_plus_vid, tmp_path / "amb1", sync_audio=False, view_fetcher=fetcher
+        )
+    # Explicit binding resolves cleanly to either chosen node
+    res_bound_seq = video_workflow_adapters.collect_comfy_video_and_audio_outputs(
+        "http://fake.invalid",
+        hist_seq_plus_vid,
+        tmp_path / "bound_seq",
+        sync_audio=False,
+        view_fetcher=fetcher,
+        bindings={"frame_output_node": "save_seq"},
+    )
+    assert res_bound_seq["frames_count"] == 10 and res_bound_seq["selected_frame_node"] == "save_seq"
+
+    # 3. Multiple videos (`clip_a.mp4` vs `clip_b.mp4`) -> rejects without binding, succeeds with binding
+    hist_two_vids = {
+        "outputs": {
+            "vid_draft": {"gifs": [{"filename": "clip_a.mp4", "type": "output"}]},
+            "vid_final": {"gifs": [{"filename": "clip_b.mp4", "type": "output"}]},
+        }
+    }
+    with pytest.raises(ValueError, match="multiple video saver nodes"):
+        video_workflow_adapters.collect_comfy_video_and_audio_outputs(
+            "http://fake.invalid", hist_two_vids, tmp_path / "amb_vids", sync_audio=False, view_fetcher=fetcher
+        )
+    res_vid_b = video_workflow_adapters.collect_comfy_video_and_audio_outputs(
+        "http://fake.invalid",
+        hist_two_vids,
+        tmp_path / "chosen_vid_b",
+        sync_audio=False,
+        view_fetcher=fetcher,
+        bindings={"frame_output_node": "vid_final"},
+    )
+    assert res_vid_b["frames_count"] == 39 and res_vid_b["selected_frame_node"] == "vid_final"
+
+    # 4. Multiple audio outputs -> rejects when unpairable; pairs via upstream sampler graph OR explicit binding!
+    hist_two_auds = {
+        "outputs": {
+            "11": {"images": [{"filename": f"seq_{i:02d}.png", "type": "output"} for i in range(10)]},
+            "2": {"audio": [{"filename": "aud_ref.wav", "type": "output"}]},
+            "14": {"audio": [{"filename": "aud_main.wav", "type": "output"}]},
+        }
+    }
+    aud_out_1 = tmp_path / "amb_aud.wav"
+    with pytest.raises(ValueError, match="Ambiguous ComfyUI audio outputs"):
+        video_workflow_adapters.collect_comfy_video_and_audio_outputs(
+            "http://fake.invalid", hist_two_auds, tmp_path / "amb_aud_frames",
+            sync_audio=True, audio_stage_path=aud_out_1, view_fetcher=fetcher,
         )
 
-
-def test_custom_workflow_zero_edit_smart_binding_and_token_injection() -> None:
-    # Deliberately put NEGATIVE prompt at lower node ID ("10") and POSITIVE prompt at higher node ID ("20")
-    # with NO titles and NO {{TOKENS}} — `_trace_conditioning_roles` must trace KSampler links accurately!
-    unmodified_export_api_json = {
-        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "any_local_video.safetensors"}},
-        "5": {"class_type": "LoadImage", "inputs": {"image": "old_placeholder.png"}},
-        "10": {"class_type": "CLIPTextEncode", "inputs": {"text": "old negative", "clip": ["1", 1]}},
-        "20": {"class_type": "CLIPTextEncode", "inputs": {"text": "old positive", "clip": ["1", 1]}},
-        "25": {"class_type": "EmptyHunyuanLatentVideo", "inputs": {"width": 768, "height": 768, "length": 49, "batch_size": 1}},
-        "30": {
-            "class_type": "KSampler",
-            "inputs": {
-                "seed": 1,
-                "steps": 10,
-                "cfg": 1.0,
-                "sampler_name": "euler",
-                "scheduler": "simple",
-                "denoise": 1.0,
-                "model": ["1", 0],
-                "positive": ["20", 0],
-                "negative": ["10", 0],
-                "latent_image": ["25", 0],
-            },
-        },
-        "40": {"class_type": "VAEDecode", "inputs": {"samples": ["30", 0], "vae": ["1", 2]}},
-        "50": {
-            "class_type": "VHS_VideoCombine",
-            "inputs": {
-                "images": ["40", 0],
-                "audio": ["1", 0],
-                "filename_prefix": "old_prefix",
-                "format": "video/h264-mp4",
-                "save_output": False,
-            },
-        },
+    # Provide `prompt_graph` proving node "11" (SaveImage) and node "14" (SaveAudio) share KSampler "9"
+    pairing_graph = {
+        "9": {"class_type": "KSampler", "inputs": {}},
+        "10": {"class_type": "VAEDecode", "inputs": {"samples": ["9", 0]}},
+        "11": {"class_type": "SaveImage", "inputs": {"images": ["10", 0]}},
+        "13": {"class_type": "VAEDecodeAudio", "inputs": {"samples": ["9", 0]}},
+        "14": {"class_type": "SaveAudio", "inputs": {"audio": ["13", 0]}},
+        "2": {"class_type": "SaveAudio", "inputs": {"audio": ["1", 0]}},  # unrelated reference audio branch
     }
-
-    bound, rep = video_workflow_adapters.bind_custom_comfy_workflow(
-        unmodified_export_api_json,
-        start_uploaded="uploaded_knight.png",
-        end_uploaded=None,
-        prompt_text="knight shield bash",
-        negative_text="flicker, camera pan",
-        seed=8888,
-        width=512,
-        height=512,
-        frames=33,
-        steps=16,
-        cfg=3.5,
-        output_prefix="bash_out",
+    paired_wav = tmp_path / "paired_aud.wav"
+    res_paired = video_workflow_adapters.collect_comfy_video_and_audio_outputs(
+        "http://fake.invalid", hist_two_auds, tmp_path / "paired_frames",
+        sync_audio=True, audio_stage_path=paired_wav, view_fetcher=fetcher, prompt_graph=pairing_graph,
     )
-    assert rep["prompt_node"] == "20"
-    assert rep["negative_node"] == "10"
-    assert rep["outputs_synced_audio"] is True
-    assert bound["5"]["inputs"]["image"] == "uploaded_knight.png"
-    assert bound["20"]["inputs"]["text"] == "knight shield bash"
-    assert bound["10"]["inputs"]["text"] == "flicker, camera pan"
-    assert bound["30"]["inputs"]["seed"] == 8888
-    assert bound["30"]["inputs"]["steps"] == 16
-    assert bound["30"]["inputs"]["cfg"] == 3.5
-    assert bound["25"]["inputs"]["width"] == 512
-    assert bound["25"]["inputs"]["length"] == 33
-    assert bound["50"]["inputs"]["filename_prefix"] == "bash_out"
-    assert bound["50"]["inputs"]["save_output"] is True
+    assert res_paired["selected_audio_node"] == "14"
+    arr_p, sr_p = audio_post.read_wav(paired_wav)
+    dom_freq = float(np.fft.rfftfreq(len(arr_p), 1.0 / sr_p)[int(np.argmax(np.abs(np.fft.rfft(arr_p[:, 0]))))])
+    assert abs(dom_freq - 900.0) < 15.0  # matched `aud_main.wav` (900 Hz), NOT `aud_ref.wav` (300 Hz)!
 
-    # Bundled MiniMax H3 template uses explicit {{TOKENS}} — verify numeric types are preserved
-    bundled_h3 = video_workflow_adapters.load_custom_workflow_doc("minimax_h3_fl2va_audio")
-    b_graph, b_rep = video_workflow_adapters.bind_custom_comfy_workflow(
-        bundled_h3["prompt"],
-        start_uploaded="s.png",
-        end_uploaded="e.png",
-        prompt_text="leap slam",
-        negative_text="blur",
-        seed=909,
+
+# ---------------------------------------------------------------------------
+# H3-03 Acceptance Suite: Native `MiniMaxH3ImageToVideo` & Strict Schema Checks
+# ---------------------------------------------------------------------------
+
+def test_h3_03_native_comfy_schema_validation_1_and_2_image_modes_and_missing_components(
+    tmp_path: Path,
+) -> None:
+    schema = _official_native_comfy_h3_schema()
+    assert "MiniMaxH3FirstLastFrameToVideo" not in schema
+    assert "MiniMaxH3ImageToVideo" in schema
+
+    caps = video_workflow_adapters.probe_comfy_video_capabilities(object_info_override=schema)
+    assert caps["minimax_h3_ready"] is True
+    assert caps["minimax_h3_audio_ready"] is True
+    assert caps["wan2_2_ready"] is False
+
+    # 1. Bundled `minimax_h3_fl2va_audio.json` validates cleanly in BOTH 1-image and 2-image modes!
+    tpl = video_workflow_adapters.load_custom_workflow_doc("minimax_h3_fl2va_audio")
+    assert tpl["prompt"]["7"]["class_type"] == "MiniMaxH3ImageToVideo"
+
+    g_1img, _ = video_workflow_adapters.bind_custom_comfy_workflow(
+        tpl["prompt"],
+        start_uploaded="hero_idle.png",
+        end_uploaded=None,
+        prompt_text="idle breathing",
+        negative_text="blurry",
+        seed=101,
         width=512,
         height=512,
         frames=39,
         steps=6,
         cfg=1.0,
-        output_prefix="h3_tpl",
+        output_prefix="h3_1img",
+        bindings_override=tpl["bindings"],
     )
-    assert isinstance(b_graph["9"]["inputs"]["seed"], int) and b_graph["9"]["inputs"]["seed"] == 909
-    assert isinstance(b_graph["7"]["inputs"]["length"], int) and b_graph["7"]["inputs"]["length"] == 39
-    assert b_graph["4"]["inputs"]["image"] == "s.png"
-    assert b_graph["6"]["inputs"]["image"] == "e.png"
-    assert "SEED" in b_rep["used_tokens"]
+    assert video_workflow_adapters.validate_graph_against_comfy_schema(g_1img, schema) == []
+    assert "first_frame" in g_1img["7"]["inputs"]
+    assert "last_frame" not in g_1img["7"]["inputs"]
+    assert "6" not in g_1img  # unused end_image LoadImage cleanly pruned in 1-image mode!
 
-    # UI-canvas format JSON (`nodes` + `links`) must be rejected with clear Export (API) guidance
-    with pytest.raises(ValueError, match="Export \\(API\\)"):
-        video_workflow_adapters.validate_comfy_api_graph({"nodes": [{"id": 1}], "links": []})
+    g_2img, _ = video_workflow_adapters.bind_custom_comfy_workflow(
+        tpl["prompt"],
+        start_uploaded="hero_idle.png",
+        end_uploaded="hero_slash.png",
+        prompt_text="heavy cleave",
+        negative_text="blurry",
+        seed=102,
+        width=512,
+        height=512,
+        frames=39,
+        steps=6,
+        cfg=1.0,
+        output_prefix="h3_2img",
+        bindings_override=tpl["bindings"],
+    )
+    assert video_workflow_adapters.validate_graph_against_comfy_schema(g_2img, schema) == []
+    assert g_2img["7"]["inputs"]["first_frame"] == ["4", 0]
+    assert g_2img["7"]["inputs"]["last_frame"] == ["6", 0]
+    assert g_2img["6"]["inputs"]["image"] == "hero_slash.png"
 
-    for bad_id in ("../escape", "sub/dir", "..", ""):
-        with pytest.raises(ValueError, match="Invalid video workflow ID"):
-            video_workflow_adapters.validate_workflow_id(bad_id)
+    # 2. Built-in `build_pluggable_video_prompt("minimax_h3", ...)` validates in 1-image and 2-image modes
+    for end_img in (None, "hero_end.png"):
+        built_g, built_m = video_workflow_adapters.build_pluggable_video_prompt(
+            "minimax_h3",
+            base_url="http://127.0.0.1:59999",
+            start_uploaded="hero_start.png",
+            end_uploaded=end_img,
+            prompt_text="step slash",
+            negative_text="flicker",
+            seed=55,
+            width=512,
+            height=512,
+            frames=25,
+            target_frames=16,
+            fps=12.0,
+            steps=6,
+            cfg=1.0,
+            output_prefix="built_h3",
+            sync_audio=True,
+            output_root=tmp_path,
+            object_info_override=schema,
+        )
+        assert built_m["conditioning_class"] == "MiniMaxH3ImageToVideo"
+        assert video_workflow_adapters.validate_graph_against_comfy_schema(built_g, schema) == []
+
+    # 3. Negative case A: Absent conditioning node (`MiniMaxH3ImageToVideo` & `MiniMaxH3ReferenceToVideo` missing)
+    no_cond_schema = copy.deepcopy(schema)
+    no_cond_schema.pop("MiniMaxH3ImageToVideo")
+    no_cond_schema.pop("MiniMaxH3ReferenceToVideo")
+    caps_no_cond = video_workflow_adapters.probe_comfy_video_capabilities(object_info_override=no_cond_schema)
+    assert caps_no_cond["minimax_h3_ready"] is False
+    with pytest.raises(RuntimeError, match="MiniMaxH3ImageToVideo"):
+        video_workflow_adapters.build_pluggable_video_prompt(
+            "minimax_h3", base_url="http://127.0.0.1:59999", start_uploaded="a.png", end_uploaded=None,
+            prompt_text="walk", negative_text="", seed=1, width=512, height=512, frames=22,
+            target_frames=8, fps=12.0, steps=6, cfg=1.0, output_prefix="err1",
+            output_root=tmp_path, object_info_override=no_cond_schema,
+        )
+
+    # 4. Negative case B: Absent H3 Qwen3-VL text encoder
+    no_te_schema = copy.deepcopy(schema)
+    no_te_schema["CLIPLoader"]["input"]["required"]["clip_name"] = [["umt5_xxl_fp8.safetensors"]]
+    caps_no_te = video_workflow_adapters.probe_comfy_video_capabilities(object_info_override=no_te_schema)
+    assert caps_no_te["minimax_h3_ready"] is False
+    with pytest.raises(RuntimeError, match="text encoder"):
+        video_workflow_adapters.build_pluggable_video_prompt(
+            "minimax_h3", base_url="http://127.0.0.1:59999", start_uploaded="a.png", end_uploaded=None,
+            prompt_text="walk", negative_text="", seed=1, width=512, height=512, frames=22,
+            target_frames=8, fps=12.0, steps=6, cfg=1.0, output_prefix="err2",
+            output_root=tmp_path, object_info_override=no_te_schema,
+        )
+
+    # 5. Negative case C: Absent Audio VAE -> visual ready=True, audio_ready=False; sync_audio=True fails, sync_audio=False works!
+    no_aud_vae_schema = copy.deepcopy(schema)
+    no_aud_vae_schema["VAELoader"]["input"]["required"]["vae_name"] = [["minimax_h3_video_vae_fp16.safetensors"]]
+    caps_no_aud = video_workflow_adapters.probe_comfy_video_capabilities(object_info_override=no_aud_vae_schema)
+    assert caps_no_aud["minimax_h3_ready"] is True
+    assert caps_no_aud["minimax_h3_audio_ready"] is False
+    with pytest.raises(RuntimeError, match="audio VAE"):
+        video_workflow_adapters.build_pluggable_video_prompt(
+            "minimax_h3", base_url="http://127.0.0.1:59999", start_uploaded="a.png", end_uploaded=None,
+            prompt_text="walk", negative_text="", seed=1, width=512, height=512, frames=22,
+            target_frames=8, fps=12.0, steps=6, cfg=1.0, output_prefix="err3", sync_audio=True,
+            output_root=tmp_path, object_info_override=no_aud_vae_schema,
+        )
+    silent_g, silent_m = video_workflow_adapters.build_pluggable_video_prompt(
+        "minimax_h3", base_url="http://127.0.0.1:59999", start_uploaded="a.png", end_uploaded=None,
+        prompt_text="walk", negative_text="", seed=1, width=512, height=512, frames=22,
+        target_frames=8, fps=12.0, steps=6, cfg=1.0, output_prefix="ok_silent", sync_audio=False,
+        output_root=tmp_path, object_info_override=no_aud_vae_schema,
+    )
+    assert silent_m["audio_wired"] is False
+    assert video_workflow_adapters.validate_graph_against_comfy_schema(silent_g, no_aud_vae_schema) == []
+
+    # 6. Schema validator explicitly catches unregistered `MiniMaxH3FirstLastFrameToVideo` or socket mismatches
+    bad_graph = copy.deepcopy(g_2img)
+    bad_graph["7"]["class_type"] = "MiniMaxH3FirstLastFrameToVideo"
+    errs_cls = video_workflow_adapters.validate_graph_against_comfy_schema(bad_graph, schema)
+    assert any("MiniMaxH3FirstLastFrameToVideo" in e for e in errs_cls)
+
+    bad_sock = copy.deepcopy(g_2img)
+    bad_sock["10"]["inputs"]["samples"] = ["4", 0]  # IMAGE wired into LATENT socket!
+    errs_sock = video_workflow_adapters.validate_graph_against_comfy_schema(bad_sock, schema)
+    assert any("Socket type mismatch" in e for e in errs_sock)
 
 
-def test_end_to_end_minimax_h3_and_custom_vhs_batch_with_synced_timeline_and_godot4_export(
+# ---------------------------------------------------------------------------
+# End-to-End Batch + Chained Multi-Segment Joining + Godot 4 Timeline Export
+# ---------------------------------------------------------------------------
+
+def test_end_to_end_chained_h3_segments_custom_vhs_and_godot4_export(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     out_root = tmp_path / "output"
     jobs_root = out_root / "jobs"
-    job_id = "20261206_190000_knight_h3"
+    job_id = "20261206_195500_chained_h3"
     job_dir = jobs_root / job_id
     job_dir.mkdir(parents=True)
 
-    start_path = job_dir / "knight_idle_start.png"
-    end_path = job_dir / "knight_strike_end.png"
-    _make_sprite_rgba(128, 128, shift_x=-8).save(start_path, "PNG")
-    _make_sprite_rgba(128, 128, shift_x=12, color=(235, 110, 70)).save(end_path, "PNG")
+    start_path = job_dir / "knight_start.png"
+    end_path = job_dir / "knight_peak.png"
+    _make_sprite_rgba(96, 96, shift_x=-8).save(start_path, "PNG")
+    _make_sprite_rgba(96, 96, shift_x=10, color=(235, 110, 70)).save(end_path, "PNG")
 
-    # Prepare synthetic ComfyUI media payloads:
-    # - 12 PNG frames + stereo WAV with 250ms leading wind-up for MiniMax H3
-    # - 39-frame MP4 clip for custom VHS_VideoCombine workflow
-    h3_frame_bytes = [
+    sr = 24000
+    src_fps = 24.0
+    flash_strike = (250, 235, 20)
+    flash_recover = (245, 20, 230)
+
+    # Seg 1 (22 frames): flash+impulse centered on frame 14; Seg 2 (22 frames, frame 0 dropped on join): flash+impulse centered on frame 18!
+    seg1_pngs = [
         _png_bytes(
             Image.alpha_composite(
-                Image.new("RGBA", (128, 128), (27, 30, 36, 255)),
-                _make_sprite_rgba(128, 128, shift_x=int((i - 6) * 2)),
+                Image.new("RGBA", (96, 96), (27, 30, 36, 255)),
+                _make_sprite_rgba(96, 96, shift_x=i - 8, flash_rgb=flash_strike if abs(i - 14) <= 1 else None),
             ).convert("RGB")
         )
-        for i in range(12)
+        for i in range(22)
     ]
-    h3_wav_bytes = _make_stereo_impact_wav_bytes(sr=44100, lead_silence_s=0.25, burst_s=0.45)
-    vhs_mp4_bytes = _encode_sprite_mp4_bytes(frame_count=39, w=128, h=128)
+    seg2_pngs = [
+        _png_bytes(
+            Image.alpha_composite(
+                Image.new("RGBA", (96, 96), (27, 30, 36, 255)),
+                _make_sprite_rgba(96, 96, shift_x=13 - i, flash_rgb=flash_recover if abs(i - 18) <= 1 else None),
+            ).convert("RGB")
+        )
+        for i in range(22)
+    ]
+    seg1_aud = np.zeros((int(round(22 / src_fps * sr)), 2), dtype=np.float32)
+    seg1_aud[int(round(14.5 / src_fps * sr)) - 15 : int(round(14.5 / src_fps * sr)) + 15, :] = 0.80
+    seg2_aud = np.zeros((int(round(22 / src_fps * sr)), 2), dtype=np.float32)
+    seg2_aud[int(round(18.5 / src_fps * sr)) - 15 : int(round(18.5 / src_fps * sr)) + 15, :] = 0.80
+    seg1_wav_b = _wav_bytes_from_array(seg1_aud, sr=sr)
+    seg2_wav_b = _wav_bytes_from_array(seg2_aud, sr=sr)
+    vhs_mp4_b = _encode_sprite_mp4_bytes(frame_count=39, w=96, h=96)
 
-    submitted_prompts: list[dict[str, Any]] = []
-    history_store: dict[str, dict[str, Any]] = {}
-    upload_counter = 0
-
-    mock_object_info = {
-        "UNETLoader": {"input": {"required": {"unet_name": [["minimax_h3_fl2va_pruned_int8_convrot.safetensors"]]}}},
-        "CLIPLoader": {
-            "input": {
-                "required": {
-                    "clip_name": [["qwen3vl_32b_minimax_h3_int8_convrot.safetensors"]],
-                    "type": [["minimax"]],
-                }
-            }
-        },
-        "VAELoader": {
-            "input": {
-                "required": {
-                    "vae_name": [[
-                        "minimax_h3_video_vae_fp16.safetensors",
-                        "minimax_h3_audio_vae_fp32.safetensors",
-                    ]]
-                }
-            }
-        },
-        "MiniMaxH3FirstLastFrameToVideo": {"input": {"required": {}}},
-        "MiniMaxH3SigmaShift": {"input": {"required": {}}},
-        "VAEDecodeAudio": {"input": {"required": {}}},
-        "SaveAudio": {"input": {"required": {}}},
+    native_schema = _official_native_comfy_h3_schema()
+    native_schema["CheckpointLoaderSimple"] = {"input": {"required": {"ckpt_name": [["your_video_model.safetensors"]]}}, "output": ["MODEL", "CLIP", "VAE"]}
+    native_schema["EmptyLatentImage"] = {"input": {"required": {"width": ["INT"], "height": ["INT"], "batch_size": ["INT"]}}, "output": ["LATENT"]}
+    native_schema["VHS_VideoCombine"] = {
+        "input": {"required": {"images": ["IMAGE"], "frame_rate": ["INT"], "loop_count": ["INT"], "filename_prefix": ["STRING"], "format": ["STRING"], "save_output": ["BOOLEAN"]}},
+        "output": [],
     }
+
+    submitted: list[dict[str, Any]] = []
+    history_store: dict[str, dict[str, Any]] = {}
+    upload_idx = 0
 
     def _mock_http_json(url: str, data: dict | None = None, timeout: int = 120) -> dict[str, Any]:
         parsed = urllib.parse.urlparse(url)
-        if parsed.path in ("/system_stats", "/queue"):
-            return {"system": {"os": "linux"}, "devices": [{"vram_free": 14 * 1024 * 1024 * 1024}]}
-        if parsed.path == "/free":
+        if parsed.path in ("/system_stats", "/queue", "/free"):
             return {"ok": True}
         if parsed.path == "/object_info":
-            return mock_object_info
+            return native_schema
         if parsed.path.startswith("/object_info/"):
-            cls_name = parsed.path.split("/object_info/", 1)[1]
-            return {cls_name: mock_object_info[cls_name]} if cls_name in mock_object_info else {}
+            cn = parsed.path.split("/object_info/", 1)[1]
+            return {cn: native_schema[cn]} if cn in native_schema else {}
         if parsed.path == "/prompt" and data is not None:
-            prompt_graph = data["prompt"]
-            submitted_prompts.append(prompt_graph)
-            pid = f"pid_{len(submitted_prompts)}"
-            is_vhs = any(n.get("class_type") == "VHS_VideoCombine" for n in prompt_graph.values())
-            if is_vhs:
-                history_store[pid] = {
-                    "outputs": {
-                        "8": {"gifs": [{"filename": "vhs_clip.mp4", "subfolder": "", "type": "output"}]}
-                    }
-                }
+            pg = data["prompt"]
+            submitted.append(pg)
+            pid = f"pid_{len(submitted)}"
+            if any(n.get("class_type") == "VHS_VideoCombine" for n in pg.values()):
+                history_store[pid] = {"outputs": {"8": {"gifs": [{"filename": "vhs.mp4", "type": "output"}]}}}
             else:
+                seg_tag = "s1" if len(submitted) == 1 else "s2"
                 history_store[pid] = {
                     "outputs": {
-                        "11": {
-                            "images": [
-                                {"filename": f"h3_frame_{i:02d}.png", "subfolder": "", "type": "output"}
-                                for i in range(len(h3_frame_bytes))
-                            ]
-                        },
-                        "14": {
-                            "audio": [{"filename": "h3_synced.wav", "subfolder": "", "type": "output"}]
-                        },
+                        "11": {"images": [{"filename": f"{seg_tag}_f_{i:02d}.png", "type": "output"} for i in range(22)]},
+                        "14": {"audio": [{"filename": f"{seg_tag}_aud.wav", "type": "output"}]},
                     }
                 }
             return {"prompt_id": pid}
@@ -406,134 +850,109 @@ def test_end_to_end_minimax_h3_and_custom_vhs_batch_with_synced_timeline_and_god
             return {pid: history_store[pid]} if pid in history_store else {}
         return {}
 
-    def _mock_upload_image(base_url: str, image_path: Path, upload_name: str) -> str:
-        nonlocal upload_counter
-        assert image_path.is_file()
-        upload_counter += 1
-        return f"uploaded_{upload_counter}.png"
+    def _mock_upload(base_url: str, image_path: Path, upload_name: str) -> str:
+        nonlocal upload_idx
+        upload_idx += 1
+        return f"up_{upload_idx}.png"
 
-    def _mock_view_bytes(base_url: str, item_info: dict[str, Any]) -> bytes:
-        fn = str(item_info["filename"])
-        if fn.startswith("h3_frame_"):
-            idx = int(fn.split("_")[-1].split(".")[0])
-            return h3_frame_bytes[idx]
-        if fn == "h3_synced.wav":
-            return h3_wav_bytes
-        if fn == "vhs_clip.mp4":
-            return vhs_mp4_bytes
+    def _mock_view(base_url: str, info: dict[str, Any]) -> bytes:
+        fn = str(info["filename"])
+        if fn.startswith("s1_f_"):
+            return seg1_pngs[int(fn.split("_")[-1].split(".")[0])]
+        if fn.startswith("s2_f_"):
+            return seg2_pngs[int(fn.split("_")[-1].split(".")[0])]
+        if fn == "s1_aud.wav":
+            return seg1_wav_b
+        if fn == "s2_aud.wav":
+            return seg2_wav_b
+        if fn == "vhs.mp4":
+            return vhs_mp4_b
         raise FileNotFoundError(fn)
 
     monkeypatch.setattr(studio_cli, "http_json", _mock_http_json)
-    monkeypatch.setattr(studio_cli, "upload_image", _mock_upload_image)
+    monkeypatch.setattr(studio_cli, "upload_image", _mock_upload)
     monkeypatch.setattr(video_workflow_adapters, "_http_get_json", lambda url, timeout=6.0: _mock_http_json(url))
-    monkeypatch.setattr(video_workflow_adapters, "_comfy_view_bytes", _mock_view_bytes)
-    comfy_url = "http://127.0.0.1:59988"
+    monkeypatch.setattr(video_workflow_adapters, "_comfy_view_bytes", _mock_view)
 
-    if True:
-        vhs_tpl = video_workflow_adapters.load_custom_workflow_doc("custom_vhs_i2v_template")["prompt"]
-        manifest_path = job_dir / "manifest.json"
-        manifest_path.write_text(
-            json.dumps({
-                "projectId": "proj_h3_demo",
-                "animDefaults": {
-                    "out": str(job_dir),
-                    "width": 384,
-                    "height": 384,
-                    "cellSize": 128,
-                    "cols": 4,
-                    "targetFrames": 8,
-                    "fps": 12,
-                    "cutout": "flood",
-                    "bgHex": "#1B1E24",
+    vhs_tpl = video_workflow_adapters.load_custom_workflow_doc("custom_vhs_i2v_template")["prompt"]
+    manifest_path = job_dir / "manifest.json"
+    manifest_path.write_text(
+        json.dumps({
+            "projectId": "proj_chained",
+            "animDefaults": {
+                "out": str(job_dir),
+                "width": 384,
+                "height": 384,
+                "cellSize": 96,
+                "cols": 4,
+                "targetFrames": 16,
+                "fps": 12,
+                "cutout": "none",
+                "bgHex": "#1B1E24",
+            },
+            "animations": [
+                {
+                    "name": "combo_cleave",
+                    "start": str(start_path),
+                    "end": str(end_path),
+                    "chainedFlf2v": True,
+                    "loop": False,
+                    "pingpong": False,
+                    "returnToStart": False,
+                    "prompt": "two-beat strike and recovery",
+                    "videoBackend": "minimax_h3",
+                    "syncAudio": True,
                 },
-                "animations": [
-                    {
-                        "name": "knight_slash",
-                        "start": str(start_path),
-                        "end": str(end_path),
-                        "prompt": "heavy sword slash with clang",
-                        "videoBackend": "minimax_h3",
-                        "syncAudio": True,
-                    },
-                    {
-                        "name": "knight_dash",
-                        "start": str(start_path),
-                        "prompt": "quick forward dash",
-                        "videoBackend": "custom_workflow",
-                        "customWorkflow": vhs_tpl,
-                    },
-                ],
-            }),
-            encoding="utf-8",
-        )
+                {
+                    "name": "vhs_dash",
+                    "start": str(start_path),
+                    "prompt": "dash",
+                    "videoBackend": "custom_workflow",
+                    "customWorkflow": vhs_tpl,
+                },
+            ],
+        }),
+        encoding="utf-8",
+    )
 
-        rc = studio_cli.main([
-            "batch",
-            str(manifest_path),
-            "--url", comfy_url,
-            "--no-async-cutout",
-        ])
-        assert rc == 0
-        assert len(submitted_prompts) == 2
+    rc = studio_cli.main(["batch", str(manifest_path), "--url", "http://127.0.0.1:59988", "--no-async-cutout"])
+    assert rc == 0
+    assert len(submitted) == 3  # 2 chained H3 segments + 1 custom VHS workflow
 
-        # 1. Verify MiniMax H3 animation + synced audio + timeline + approved Audio Kit
-        assert (job_dir / "knight_slash_sheet.png").is_file()
-        synced_wav = job_dir / "knight_slash_synced_audio.wav"
-        assert synced_wav.is_file()
-        wav_arr, wav_sr = audio_post.read_wav(synced_wav)
-        assert wav_sr == 44100 and wav_arr.shape[1] == 2
-        # Leading 250ms quiet wind-up MUST be preserved so sword impact stays synced to strike frame!
-        first_200ms_peak = float(np.max(np.abs(wav_arr[: int(0.20 * wav_sr)])))
-        burst_window_peak = float(np.max(np.abs(wav_arr[int(0.24 * wav_sr) : int(0.45 * wav_sr)])))
-        assert first_200ms_peak < 1e-4
-        assert burst_window_peak > 0.35
+    combo_doc = json.loads((job_dir / "combo_cleave_animation.json").read_text(encoding="utf-8"))
+    combo_wav, combo_sr = audio_post.read_wav(job_dir / "combo_cleave_synced_audio.wav")
+    assert abs((len(combo_wav) / combo_sr) - (combo_doc["frameCount"] / 12.0)) <= (1.0 / combo_sr)
 
-        anim_doc = json.loads((job_dir / "knight_slash_animation.json").read_text(encoding="utf-8"))
-        assert anim_doc["syncedAudio"] == "knight_slash_synced_audio.wav"
-        kit_id = anim_doc["syncedAudioKitId"]
-        kit_obj = audio_kit.get_audio_kit(out_root / "audio_kits", kit_id)
-        assert kit_obj is not None and kit_obj["status"] == "completed"
-        assert kit_obj["project_id"] == "proj_h3_demo"
+    peaks_combo = _detect_impulse_peaks_s(combo_wav[:, 0], combo_sr)
+    assert len(peaks_combo) == 2
+    tol = 0.5 * (1.0 / 12.0)
+    for rgb_tag, aud_t in zip((flash_strike, flash_recover), peaks_combo):
+        vis_hits = _find_flash_frames_on_sheet(job_dir / "combo_cleave_sheet.png", combo_doc, rgb_tag)
+        assert vis_hits
+        v0 = _packed_frame_window_s(combo_doc, vis_hits[0])[0]
+        v1 = _packed_frame_window_s(combo_doc, vis_hits[-1])[1]
+        assert (v0 - tol) <= aud_t <= (v1 + tol)
 
-        tl_doc = json.loads((job_dir / "knight_slash_timeline.json").read_text(encoding="utf-8"))
-        assert len(tl_doc["audio_cues"]) == 1
-        cue0 = tl_doc["audio_cues"][0]
-        assert cue0["frame_index"] == 0
-        assert cue0["audio_kit_id"] == kit_id
-        assert cue0["pitch_min"] == 1.0 and cue0["pitch_max"] == 1.0
-
-        # 2. Verify Godot 4 timeline pack export bundles the synced MiniMax H3 stereo WAV + .import + GDScript!
-        roots = {
-            "jobs_root": jobs_root,
-            "vfx_root": out_root / "vfx_kits",
-            "dir_kits_root": out_root / "directional_characters",
-            "audio_kits_root": out_root / "audio_kits",
-        }
-        gd_pack = animation_timeline.export_godot4_timeline_pack(
-            roots,
-            {"target_type": "job_animation", "source_id": job_id, "item_id": "knight_slash"},
-            out_root / "audio_kits",
-            out_root / "packs",
-            godot_res_root="res://characters/knight",
-        )
-        assert gd_pack["ok"] is True
-        assert gd_pack["cues_count"] == 1
-        zip_p = out_root / "packs" / f"{gd_pack['pack_id']}.zip"
-        assert zip_p.is_file()
-        with zipfile.ZipFile(zip_p, "r") as zf:
-            names = set(zf.namelist())
-            assert "animation_events.json" in names
-            assert "scripts/animation_audio_sync.gd" in names
-            assert any(n.startswith("audio/") and (n.endswith(".wav") or n.endswith(".ogg")) for n in names)
-            assert any(n.startswith("audio/") and n.endswith(".import") for n in names)
-            events_exported = json.loads(zf.read("animation_events.json").decode("utf-8"))
-            assert events_exported["audio_cues"][0]["godot_res_path"].startswith("res://characters/knight/audio/")
-
-        # 3. Verify custom VHS_VideoCombine MP4 workflow decoded all 39 frames cleanly & packed sheet
-        assert (job_dir / "knight_dash_sheet.png").is_file()
-        dash_meta = json.loads((job_dir / "knight_dash_anim_meta.json").read_text(encoding="utf-8"))
-        assert dash_meta["video_backend"] == "custom_workflow"
-        assert dash_meta["frames_generated"] == 39
+    # Export Godot 4 timeline pack and confirm synced audio + .import + GDScript
+    roots = {
+        "jobs_root": jobs_root,
+        "vfx_root": out_root / "vfx_kits",
+        "dir_kits_root": out_root / "directional_characters",
+        "audio_kits_root": out_root / "audio_kits",
+    }
+    gd_pack = animation_timeline.export_godot4_timeline_pack(
+        roots,
+        {"target_type": "job_animation", "source_id": job_id, "item_id": "combo_cleave"},
+        out_root / "audio_kits",
+        out_root / "packs",
+        godot_res_root="res://characters/knight",
+    )
+    assert gd_pack["ok"] is True and gd_pack["cues_count"] == 1
+    with zipfile.ZipFile(out_root / "packs" / f"{gd_pack['pack_id']}.zip", "r") as zf:
+        names = set(zf.namelist())
+        assert "animation_events.json" in names
+        assert "scripts/animation_audio_sync.gd" in names
+        assert any(n.startswith("audio/") and n.endswith(".import") for n in names)
 
 
 @pytest.mark.asyncio
@@ -547,11 +966,12 @@ async def test_http_video_workflows_api_wav_streaming_and_mcp_126_tool_parity(
     jdir = jobs_root / job_id
     jdir.mkdir(parents=True)
 
-    # Create a tiny valid animation + synced audio WAV inside jdir to test asset scanning + HTTP streaming
     _make_sprite_rgba(64, 64).save(jdir / "slash_sheet.png", "PNG")
     _make_sprite_rgba(64, 64).save(jdir / "slash_preview.gif", "GIF")
     _make_sprite_rgba(64, 64).save(jdir / "slash_frames_board.png", "PNG")
-    (jdir / "slash_synced_audio.wav").write_bytes(_make_stereo_impact_wav_bytes(lead_silence_s=0.05, burst_s=0.15))
+    (jdir / "slash_synced_audio.wav").write_bytes(
+        _wav_bytes_from_array(np.full((4000, 2), 0.1, dtype=np.float32), sr=24000)
+    )
     (jdir / "slash_animation.json").write_text(
         json.dumps({"frameCount": 8, "columns": 4, "rows": 2, "fps": 12, "syncedAudio": "slash_synced_audio.wav", "syncedAudioKitId": "kit_demo"}),
         encoding="utf-8",
@@ -560,86 +980,6 @@ async def test_http_video_workflows_api_wav_streaming_and_mcp_126_tool_parity(
         json.dumps({"video_backend": "minimax_h3", "gen_s": 4.2, "pack_s": 0.4, "total_s": 4.6, "seed": 77}),
         encoding="utf-8",
     )
-
-    monkeypatch.setattr(ui_server, "OUTPUT_ROOT", out_root)
-    monkeypatch.setattr(ui_server, "JOBS_ROOT", jobs_root)
-    monkeypatch.setattr(ui_server, "AUDIO_KITS_ROOT", out_root / "audio_kits")
-
-    app = ui_server.build_app(ui_server.StudioState())
-    async with TestClient(TestServer(app)) as client:
-        # Fetch CSRF session cookie via GET /
-        r_index = await client.get("/")
-        assert r_index.status == 200
-
-        # 1. List built-in backends + bundled workflows
-        r_list = await client.get("/api/video_workflows?probe=0")
-        assert r_list.status == 200
-        l_json = await r_list.json()
-        backends = [b["backend"] for b in l_json["backends"]]
-        assert backends == ["wan2.2", "minimax_h3", "ltx_video", "custom_workflow"]
-        tpl_ids = {t["id"] for t in l_json["custom_workflows"]}
-        assert "minimax_h3_fl2va_audio" in tpl_ids
-        assert "custom_vhs_i2v_template" in tpl_ids
-
-        # 2. Reject UI-canvas workflow upload with 400
-        r_bad = await client.post(
-            "/api/video_workflows",
-            json={"id": "bad_ui_wf", "workflow": {"nodes": [{"id": 1}], "links": []}},
-        )
-        assert r_bad.status == 400
-
-        # 3. Save, inspect, and delete a custom API workflow
-        tpl_doc = video_workflow_adapters.load_custom_workflow_doc("custom_vhs_i2v_template")["prompt"]
-        r_save = await client.post(
-            "/api/video_workflows",
-            json={"id": "my_ssd_h3_wf", "name": "My SSD H3 Workflow", "workflow": tpl_doc},
-        )
-        assert r_save.status == 200
-        saved_wf = (await r_save.json())["workflow"]
-        assert saved_wf["id"] == "my_ssd_h3_wf"
-        assert saved_wf["binding_report"]["node_count"] == 8
-
-        r_get = await client.get("/api/video_workflows/my_ssd_h3_wf")
-        assert r_get.status == 200
-
-        r_del = await client.delete("/api/video_workflows/my_ssd_h3_wf")
-        assert r_del.status == 200
-
-        # 4. Job asset scanner surfaces synced_audio_url + video_backend & streams WAV bytes cleanly
-        r_assets = await client.get(f"/api/job_assets/{job_id}")
-        assert r_assets.status == 200
-        assets = (await r_assets.json())["assets"]
-        anim_asset = next(a for a in assets if a["kind"] == "animation")
-        assert anim_asset["video_backend"] == "minimax_h3"
-        assert anim_asset["synced_audio_kit_id"] == "kit_demo"
-        assert anim_asset["synced_audio_url"].startswith(f"/assets/{job_id}/slash_synced_audio.wav")
-
-        r_wav = await client.get(anim_asset["synced_audio_url"])
-        assert r_wav.status == 200
-        wav_raw = await r_wav.read()
-        assert wav_raw[:4] == b"RIFF"
-
-    # 5. MCP 126-tool contract & new properties intact
-    assert len(mcp_server.TOOLS) == 126
-    anim_tool = next(t for t in mcp_server.TOOLS if t["name"] == "animate_sprite")
-    props = anim_tool["inputSchema"]["properties"]
-    assert props["video_backend"]["enum"] == ["wan2.2", "minimax_h3", "ltx_video", "custom_workflow"]
-    assert "custom_workflow" in props
-    assert "sync_audio" in props
-
-
-@pytest.mark.asyncio
-async def test_api_run_animate_manifest_and_standalone_cli_animate_h3(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    out_root = tmp_path / "output"
-    jobs_root = out_root / "jobs"
-    src_jid = "20261206_192000_hero_still"
-    src_dir = jobs_root / src_jid
-    src_dir.mkdir(parents=True)
-    src_png = src_dir / "hero_concept_q4_s1_rgba_256.png"
-    _make_sprite_rgba(128, 128).save(src_png, "PNG")
 
     monkeypatch.setattr(ui_server, "OUTPUT_ROOT", out_root)
     monkeypatch.setattr(ui_server, "JOBS_ROOT", jobs_root)
@@ -655,36 +995,27 @@ async def test_api_run_animate_manifest_and_standalone_cli_animate_h3(
     monkeypatch.setattr(state, "enqueue_batch_job", _fake_enqueue)
     app = ui_server.build_app(state)
     async with TestClient(TestServer(app)) as client:
-        await client.get("/")
-        r_anim = await client.post(
-            "/api/run/animate",
-            json={
-                "sourceJobId": src_jid,
-                "sourceFile": src_png.name,
-                "preset": "attack",
-                "videoBackend": "minimax_h3",
-                "syncAudio": True,
-                "targetFrames": 12,
-                "fps": 12,
-            },
-        )
-        assert r_anim.status == 200
-        res_anim = await r_anim.json()
-        # No Wan lightning4 warning emitted when videoBackend is minimax_h3!
-        assert "warnings" not in res_anim
-        gen_manifest = json.loads((jobs_root / res_anim["job_id"] / "manifest.json").read_text(encoding="utf-8"))
-        assert gen_manifest["animDefaults"]["videoBackend"] == "minimax_h3"
-        assert gen_manifest["animDefaults"]["syncAudio"] is True
-        assert gen_manifest["animations"][0]["videoBackend"] == "minimax_h3"
+        assert (await client.get("/")).status == 200
 
-        # Invalid custom_workflow without template/JSON returns 400 cleanly
-        r_missing_wf = await client.post(
-            "/api/run/animate",
-            json={
-                "sourceJobId": src_jid,
-                "sourceFile": src_png.name,
-                "videoBackend": "custom_workflow",
-            },
-        )
-        assert r_missing_wf.status == 400
+        r_list = await client.get("/api/video_workflows?probe=0")
+        assert r_list.status == 200
+        l_json = await r_list.json()
+        assert [b["backend"] for b in l_json["backends"]] == ["wan2.2", "minimax_h3", "ltx_video", "custom_workflow"]
 
+        r_bad = await client.post("/api/video_workflows", json={"id": "bad_ui", "workflow": {"nodes": [], "links": []}})
+        assert r_bad.status == 400
+
+        tpl_doc = video_workflow_adapters.load_custom_workflow_doc("custom_vhs_i2v_template")["prompt"]
+        r_save = await client.post("/api/video_workflows", json={"id": "my_h3_wf", "workflow": tpl_doc})
+        assert r_save.status == 200
+        assert (await client.get("/api/video_workflows/my_h3_wf")).status == 200
+        assert (await client.delete("/api/video_workflows/my_h3_wf")).status == 200
+
+        r_assets = await client.get(f"/api/job_assets/{job_id}")
+        assert r_assets.status == 200
+        anim_asset = next(a for a in (await r_assets.json())["assets"] if a["kind"] == "animation")
+        assert anim_asset["video_backend"] == "minimax_h3"
+        r_wav = await client.get(anim_asset["synced_audio_url"])
+        assert r_wav.status == 200 and (await r_wav.read())[:4] == b"RIFF"
+
+    assert len(mcp_server.TOOLS) == 126

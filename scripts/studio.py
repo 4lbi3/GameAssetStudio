@@ -2969,6 +2969,8 @@ def cmd_animate(args: argparse.Namespace) -> int:
                 raw_dir,
                 sync_audio=sync_audio,
                 audio_stage_path=cand_wav,
+                prompt_graph=graph,
+                bindings=(adapter_meta or {}).get("binding"),
             )
             frames_generated_count = int(collected["frames_count"])
             if collected.get("audio") and cand_wav.is_file():
@@ -3090,6 +3092,8 @@ def cmd_animate(args: argparse.Namespace) -> int:
                 frame_count=args.target_frames,
                 backend_name=vid_backend,
                 output_root=inferred_out_root,
+                source_fps=float((adapter_meta or {}).get("source_fps") or 24.0),
+                raw_frame_count=frames_generated_count,
             )
             exported["synced_audio"] = synced_summary["synced_audio_file"]
             exported["timeline"] = synced_summary["timeline_path"]
@@ -5166,6 +5170,8 @@ def _batch_run_animations(
                 raw_dir,
                 sync_audio=bool(run.get("sync_audio", True)),
                 audio_stage_path=cand_wav,
+                prompt_graph=graph_plug,
+                bindings=(adapter_meta or {}).get("binding"),
             )
             run["raw_dir"] = raw_dir
             run["raw_files"] = list(collected["raw_files"])
@@ -5377,34 +5383,12 @@ def _batch_run_animations(
                 job["phase_high_s"] = round(sum(float(s.get("phase_high_s", 0.0)) for s in segs), 2)
                 job["phase_low_s"] = round(sum(float(s.get("phase_low_s", 0.0)) for s in segs), 2)
                 job["vram_after_mb"] = max(int(s.get("vram_after_mb", 0) or 0) for s in segs)
-                seg_wavs = [Path(s["synced_audio_stage"]) for s in segs if s.get("synced_audio_stage") and Path(s["synced_audio_stage"]).is_file()]
-                if len(seg_wavs) == 1:
-                    job["synced_audio_stage"] = seg_wavs[0]
-                    job["synced_audio_meta"] = next(s["synced_audio_meta"] for s in segs if s.get("synced_audio_meta"))
-                elif len(seg_wavs) > 1:
-                    from studio_runtime import audio_post as _ap  # noqa: PLC0415
-
-                    chunks = []
-                    sr_merged = 44100
-                    for sw in seg_wavs:
-                        arr_c, sr_c = _ap.read_wav(sw)
-                        sr_merged = sr_c
-                        chunks.append(_ap.ensure_2d_audio(arr_c))
-                    max_ch = max(c.shape[1] for c in chunks)
-                    norm_chunks = [np.repeat(c, max_ch, axis=1) if c.shape[1] == 1 and max_ch > 1 else c[:, :max_ch] for c in chunks]
-                    cat_arr = np.concatenate(norm_chunks, axis=0)
-                    merged_wav = stage_root / f"job_{idx}" / "synced_audio.wav"
-                    _ap.write_wav(merged_wav, cat_arr, sample_rate=sr_merged)
+                job["adapter_meta"] = next((s.get("adapter_meta") for s in segs if s.get("adapter_meta")), None)
+                merged_wav = stage_root / f"job_{idx}" / "synced_audio.wav"
+                merged_aud_meta = video_workflow_adapters.join_chained_segment_audios(segs, merged_wav)
+                if merged_aud_meta is not None:
                     job["synced_audio_stage"] = merged_wav
-                    job["synced_audio_meta"] = {
-                        "wav_path": str(merged_wav),
-                        "sample_rate": sr_merged,
-                        "channels": max_ch,
-                        "samples": int(cat_arr.shape[0]),
-                        "duration_s": round(float(cat_arr.shape[0]) / float(max(1, sr_merged)), 3),
-                        "peak_dbfs": round(_ap.linear_to_db(float(np.max(np.abs(cat_arr)))), 2),
-                        "rms_dbfs": round(_ap.linear_to_db(float(np.sqrt(np.mean(np.square(cat_arr))))), 2),
-                    }
+                    job["synced_audio_meta"] = merged_aud_meta
 
         needs_birefnet = any(j["cutout"] == "birefnet" for j in jobs)
         free_comfy_memory(base_url, unload_models=bool(needs_birefnet and _should_unload_for_birefnet(base_url)))
@@ -5480,6 +5464,10 @@ def _batch_run_animations(
                                     backend_name=str(job.get("video_backend") or "custom_workflow"),
                                     project_id=project_id,
                                     output_root=inferred_out_root,
+                                    source_fps=float((job.get("adapter_meta") or {}).get("source_fps") or 24.0),
+                                    raw_frame_count=int(job["frames_generated"]),
+                                    source_frame_indices=anim_info.get("sourceFrameIndices"),
+                                    frame_multipliers=job.get("frame_durations"),
                                 )
                                 exported["synced_audio"] = synced_summary["synced_audio_file"]
                                 exported["timeline"] = synced_summary["timeline_path"]
