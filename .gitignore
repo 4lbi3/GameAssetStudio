@@ -1,0 +1,23 @@
+# Heavy model weights, runtime inputs, generated outputs, and local proof samples
+models/*
+!models/.gitkeep
+input/*
+!input/.gitkeep
+output/*
+!output/.gitkeep
+samples/
+
+# Python bytecode & caches
+**/__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local environment overrides, personal/local profiles & OS noise
+.env
+.env.*
+!.env.example
+profiles/sf4_*.json
+profiles/local_*.json
+.DS_Store
+Thumbs.db

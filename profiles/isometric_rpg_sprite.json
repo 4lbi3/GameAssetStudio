@@ -1,0 +1,20 @@
+{
+  "profileName": "isometric_rpg_sprite",
+  "assetCategory": "character",
+  "anchor": "bottom-center",
+  "description": "Fixed 45-degree orthographic isometric playable RPG unit / prop sprite (consistent top-left key light, clean readable silhouette, engine-ready).",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "birefnet",
+  "exportSize": 256,
+  "padMargin": 14,
+  "pixelArtGrid": 0,
+  "stylePrefix": "True fixed 45-degree dimetric/isometric 2D RPG game sprite viewed cleanly from elevated orthographic game camera facing bottom-right, crisp full-body compact silhouette with balanced top-left studio PBR lighting and subtle edge separation (not cinematic splash art), isolated cleanly on uniform solid #1B1E24 dark neutral background with zero floor slab, zero ground shadow, zero text:",
+  "negativePrompt": "splash art, close-up portrait, dramatic dark lighting, environment background, stone pedestal, ground circle, cast shadow, cropped silhouette, text, watermark, blurry"
+}

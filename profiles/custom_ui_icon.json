@@ -1,0 +1,20 @@
+{
+  "profileName": "custom_ui_icon",
+  "assetCategory": "ui_icon",
+  "anchor": "center",
+  "description": "Genre-neutral 2D game UI item icon profile for arbitrary user-defined styles (centered BiRefNet transparent cutout with zero border or text).",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "birefnet",
+  "exportSize": 256,
+  "padMargin": 18,
+  "pixelArtGrid": 0,
+  "stylePrefix": "clean 2D game UI item icon, single centered object, crisp readable silhouette, generous margin on all four sides against uniform flat matte backdrop, zero frame, zero UI border, zero pedestal, zero text:",
+  "negativePrompt": "UI frame, slot border, card background, pedestal, cast shadow, text, letters, numbers, watermark, multiple separate items, cropped edges, blurry"
+}

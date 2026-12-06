@@ -1,0 +1,169 @@
+{
+  "id": "scifi_strategy",
+  "name": "Sci-Fi / Space Strategy",
+  "badge": "Starter",
+  "available": true,
+  "builtin": true,
+  "description": "Chamfered titanium hulls, crisp cyan/teal holo trim, tactical status meters, and painted sci-fi module & hardware icons.",
+  "surface_texture_prompt": "seamless flat dark anodized gunmetal titanium panel micro-grid texture, subtle brushed metal sheen, uniform matte lighting, no borders, no objects, no text",
+  "default_design_system": {
+    "preset": "scifi_strategy",
+    "geometry_style": "tactical_chamfer",
+    "palette": {
+      "panel_bg": "#0F1824",
+      "panel_bg_deep": "#080D14",
+      "panel_sub_bg": "#152233",
+      "border_dark": "#1D2E44",
+      "border_metal": "#355070",
+      "accent_gold": "#2FB4D8",
+      "accent_gold_bright": "#7BE3FF",
+      "text_primary": "#E4F1FA",
+      "text_muted": "#8FA6BE",
+      "vital_1": "#E24B5A",
+      "vital_2": "#34D399",
+      "vital_3": "#38BDF8",
+      "slot_selected_glow": "#7BE3FF"
+    },
+    "textures": {
+      "surface_finish": "brushed anodized gunmetal alloy with cyan holo edge rails",
+      "icon_profile": "scifi_ui_icon.json",
+      "grain_strength": 0.12
+    },
+    "buttons": {
+      "height": 42,
+      "states": ["normal", "hover", "pressed", "focus", "disabled"],
+      "font_size": 15
+    },
+    "icons": {
+      "size": 128,
+      "slot_padding": 10,
+      "style": "painted hard-surface sci-fi hardware and module icon"
+    },
+    "spacing": {
+      "window_pad": 18,
+      "panel_pad": 12,
+      "slot_gap": 10,
+      "section_gap": 12
+    },
+    "nine_slice_margins": {
+      "panel_window": [36, 36, 36, 36],
+      "panel_sub": [24, 24, 24, 24],
+      "panel_tooltip": [24, 24, 24, 24],
+      "frame_header": [28, 12, 28, 12],
+      "separator_ornate": [36, 4, 36, 4],
+      "slot_empty": [14, 14, 14, 14],
+      "slot_normal": [14, 14, 14, 14],
+      "slot_selected": [14, 14, 14, 14],
+      "button_normal": [20, 14, 20, 14],
+      "button_hover": [20, 14, 20, 14],
+      "button_pressed": [20, 14, 20, 14],
+      "button_focus": [20, 14, 20, 14],
+      "button_disabled": [20, 14, 20, 14],
+      "tab_normal": [16, 12, 16, 10],
+      "tab_selected": [16, 12, 16, 10],
+      "tab_hover": [16, 12, 16, 10],
+      "bar_frame": [14, 10, 14, 10],
+      "bar_fill_health": [8, 6, 8, 6],
+      "bar_fill_stamina": [8, 6, 8, 6],
+      "bar_fill_mana": [8, 6, 8, 6]
+    },
+    "typography": {
+      "heading_font_names": ["Bahnschrift", "Segoe UI Semibold", "Inter", "Liberation Sans", "DejaVu Sans"],
+      "body_font_names": ["Segoe UI", "Inter", "Noto Sans", "Liberation Sans", "DejaVu Sans"],
+      "title_size": 20,
+      "heading_size": 16,
+      "body_size": 14,
+      "caption_size": 12
+    },
+    "scale": 1.0
+  },
+  "ui_copy": {
+    "window_title": "TACTICAL CARGO & LOADOUT",
+    "currency_text": "14,200 Credits",
+    "vitals_heading": "Vessel Telemetry",
+    "hint_text": "Inspect cargo bay module via cursor, keyboard, or controller focus.",
+    "empty_slot_title": "Unassigned Bay Slot",
+    "empty_slot_subtitle": "Open Hardpoint",
+    "empty_slot_stats": "Transfer hardware or ordnance module here.",
+    "empty_slot_lore": "No subsystem mounted in selected bay.",
+    "tabs": [
+      {"title": "All Modules", "categories": []},
+      {"title": "Weapons & Hull", "categories": ["weapons", "hull"]},
+      {"title": "Power & Sensors", "categories": ["cells", "sensors"]}
+    ],
+    "vitals": [
+      {"key": "health", "label": "Hull Integrity", "current": 460, "max": 500, "variation": "HealthBar"},
+      {"key": "stamina", "label": "Shield Capacitor", "current": 195, "max": 220, "variation": "StaminaBar"},
+      {"key": "mana", "label": "Reactor Power", "current": 340, "max": 400, "variation": "ManaBar"}
+    ],
+    "actions": ["Install", "Activate", "Compare", "Jettison", "Trade"]
+  },
+  "default_icons": [
+    {
+      "id": "icon_plasma_rifle",
+      "name": "ARC-9 Pulse Carbine",
+      "category": "weapons",
+      "rarity": "Rare",
+      "count": 1,
+      "fallback_shape": "rifle",
+      "stats": "+48 Thermal DPS · +12% Range",
+      "lore": "Magnetic accelerator carbine vented with azure plasma coils.",
+      "prompt": "futuristic sci-fi sleek gunmetal pulse carbine rifle with glowing cyan plasma barrel vents and tactical optics, angled diagonally"
+    },
+    {
+      "id": "icon_hull_plate",
+      "name": "Composite Bulkhead Plate",
+      "category": "hull",
+      "rarity": "Uncommon",
+      "count": 2,
+      "fallback_shape": "plate",
+      "stats": "+80 Hull Armor · -6% Blast Dmg",
+      "lore": "Honeycomb titanium-ceramic plating milled for orbital frigates.",
+      "prompt": "heavy chamfered sci-fi titanium hexagonal armor plate module with tungsten bolts and faint teal holo serial stripe"
+    },
+    {
+      "id": "icon_energy_cell",
+      "name": "Deuterium Capacitor Cell",
+      "category": "cells",
+      "rarity": "Common",
+      "count": 5,
+      "fallback_shape": "cell",
+      "stats": "Restores 140 Shield Energy",
+      "lore": "Pressurized cylindrical power cartridge emitting steady Cherenkov light.",
+      "prompt": "sci-fi brushed steel cylindrical energy battery cell with luminous glowing cyan plasma glass core and copper industrial end caps"
+    },
+    {
+      "id": "icon_med_gel",
+      "name": "Nanite Bio-Gel Injector",
+      "category": "cells",
+      "rarity": "Uncommon",
+      "count": 3,
+      "fallback_shape": "flask",
+      "stats": "Repairs 180 Structural Bio",
+      "lore": "Sterile alloy canister loaded with medical repair micro-bots.",
+      "prompt": "sleek futuristic sci-fi medical nanite canister injector with transparent window showing glowing emerald bio-gel and silver nozzle"
+    },
+    {
+      "id": "icon_nav_chip",
+      "name": "Astrogation Sensor Chip",
+      "category": "sensors",
+      "rarity": "Epic",
+      "count": 1,
+      "fallback_shape": "chip",
+      "stats": "+18 Scan Range · +9% Evasion",
+      "lore": "Optical-crystalline processor calibrated for deep-sector jumps.",
+      "prompt": "high-tech sci-fi gold-pinned microcircuit optical sensor module with glowing sapphire holographic prism core on dark matte backing"
+    },
+    {
+      "id": "icon_reactor_core",
+      "name": "Helios Fusion Core",
+      "category": "sensors",
+      "rarity": "Legendary",
+      "count": 1,
+      "fallback_shape": "core",
+      "stats": "+120 Reactor Output · +10% Thrust",
+      "lore": "Gyro-stabilized containment sphere pulsing with caged plasma.",
+      "prompt": "sci-fi compact fusion reactor sphere enclosed in segmented dark gunmetal gimbal rings with radiant amber-cyan containment core"
+    }
+  ]
+}

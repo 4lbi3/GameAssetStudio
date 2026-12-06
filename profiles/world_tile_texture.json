@@ -1,0 +1,21 @@
+{
+  "profileName": "world_tile_texture",
+  "assetCategory": "world_tile",
+  "description": "Genre-neutral seamless 2D terrain texture profile (no frame, no cutout, uniform flat lighting).",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "none",
+  "exportSize": 256,
+  "padMargin": 0,
+  "pixelArtGrid": 0,
+  "cameraLock": "strictly flat 90-degree orthographic top-down seamless repeating ground surface texture, continuous edge-to-edge pattern",
+  "negativeLock": "isometric cube, floating tile, isolated object, #1B1E24 matte, transparent canvas, pedestal, stone slab, vignette, border, frame",
+  "stylePrefix": "seamless tileable 2D game terrain surface texture, uniform flat diffuse lighting, full-bleed continuous ground pattern edge to edge, zero border, zero frame, zero isolated object, zero text:",
+  "negativePrompt": "border, frame, UI, panel edge, vignette, drop shadow, cast shadow, perspective horizon, isometric cube, floating tile, isolated object, text, letters, watermark, blurry"
+}

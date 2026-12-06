@@ -1,0 +1,1 @@
+"""GameAssetStudio domain runtime package."""

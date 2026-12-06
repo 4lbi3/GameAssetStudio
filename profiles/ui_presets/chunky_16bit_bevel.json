@@ -1,0 +1,142 @@
+{
+  "id": "chunky_16bit_bevel",
+  "name": "Chunky 16-Bit Bevel",
+  "badge": "SNES / Arcade",
+  "available": true,
+  "builtin": true,
+  "default_layout": "inventory",
+  "description": "Rich chunky 16-bit royal cobalt panels with thick stepped burnished-gold outer bevels, bright corner bosses, and crimson/emerald/gold bars.",
+  "surface_texture_prompt": "seamless flat 16-bit SNES RPG woven royal blue silk panel texture, subtle herringbone weave, uniform flat lighting, no borders, no text",
+  "default_design_system": {
+    "preset": "chunky_16bit_bevel",
+    "geometry_style": "ornate_bevel",
+    "palette": {
+      "panel_bg": "#1A3264",
+      "panel_bg_deep": "#0E1B3D",
+      "panel_sub_bg": "#23427E",
+      "border_dark": "#0A1024",
+      "border_metal": "#D49B35",
+      "accent_gold": "#F5B82E",
+      "accent_gold_bright": "#FFE98A",
+      "text_primary": "#FFFDF5",
+      "text_muted": "#BAC8E8",
+      "vital_1": "#E11D48",
+      "vital_2": "#10B981",
+      "vital_3": "#F59E0B",
+      "slot_selected_glow": "#FFE98A"
+    },
+    "textures": {
+      "surface_finish": "chunky 16-bit metallic gold and cobalt double-stepped bevel trim with bright corner studs",
+      "icon_profile": "pixel_ui_icon.json",
+      "grain_strength": 0.10
+    },
+    "buttons": {
+      "height": 42,
+      "states": ["normal", "hover", "pressed", "focus", "disabled"],
+      "font_size": 14
+    },
+    "icons": {
+      "size": 128,
+      "slot_padding": 8,
+      "style": "bold 16-bit SNES action RPG icon"
+    },
+    "spacing": {
+      "window_pad": 18,
+      "panel_pad": 12,
+      "slot_gap": 10,
+      "section_gap": 12
+    },
+    "nine_slice_margins": {
+      "panel_window": [32, 32, 32, 32],
+      "panel_sub": [20, 20, 20, 20],
+      "panel_tooltip": [20, 20, 20, 20],
+      "frame_header": [24, 12, 24, 12],
+      "separator_ornate": [28, 4, 28, 4],
+      "slot_empty": [14, 14, 14, 14],
+      "slot_normal": [14, 14, 14, 14],
+      "slot_selected": [14, 14, 14, 14],
+      "button_normal": [18, 12, 18, 12],
+      "button_hover": [18, 12, 18, 12],
+      "button_pressed": [18, 12, 18, 12],
+      "button_focus": [18, 12, 18, 12],
+      "button_disabled": [18, 12, 18, 12],
+      "tab_normal": [16, 12, 16, 10],
+      "tab_selected": [16, 12, 16, 10],
+      "tab_hover": [16, 12, 16, 10],
+      "bar_frame": [12, 10, 12, 10],
+      "bar_fill_health": [8, 6, 8, 6],
+      "bar_fill_stamina": [8, 6, 8, 6],
+      "bar_fill_mana": [8, 6, 8, 6]
+    },
+    "typography": {
+      "heading_font_names": ["Press Start 2P", "VT323", "Courier New", "Liberation Mono", "DejaVu Sans Mono"],
+      "body_font_names": ["Courier New", "Liberation Mono", "DejaVu Sans Mono", "Segoe UI", "DejaVu Sans"],
+      "title_size": 20,
+      "heading_size": 16,
+      "body_size": 13,
+      "caption_size": 11
+    },
+    "scale": 1.0
+  },
+  "ui_copy": {
+    "window_title": "ROYAL INVENTORY",
+    "currency_text": "2,450 Gold",
+    "vitals_heading": "Party Vitals",
+    "hint_text": "Select equipment or consumables to equip your champion.",
+    "empty_slot_title": "Empty Slot",
+    "empty_slot_subtitle": "Open",
+    "empty_slot_stats": "No bonuses equipped.",
+    "empty_slot_lore": "Fill with found treasure.",
+    "tabs": [
+      {"title": "All Items", "categories": []},
+      {"title": "Weapons", "categories": ["weapons", "armor"]},
+      {"title": "Relics", "categories": ["alchemy", "relics"]}
+    ],
+    "vitals": [
+      {"key": "vital_1", "label": "HP", "current": 480, "max": 500, "variation": "HealthBar"},
+      {"key": "vital_2", "label": "SP", "current": 190, "max": 200, "variation": "StaminaBar"},
+      {"key": "vital_3", "label": "MP", "current": 240, "max": 300, "variation": "ManaBar"}
+    ],
+    "actions": ["Equip", "Use", "Drop", "Sort", "Close"],
+    "dialogue_speaker": "Innkeeper",
+    "dialogue_text": "Rest by the hearth and sharpen your blade before entering the Grand Tournament!",
+    "dialogue_choices": ["Rest (10G)", "Open Shop", "Check Rumors", "Leave"],
+    "menu_subtitle": "16-Bit Bevel Edition",
+    "menu_items": ["New Quest", "Continue", "Roster", "Options", "Quit"]
+  },
+  "default_icons": [
+    {
+      "id": "icon_bevel_crest",
+      "name": "Royal Gold Teapot",
+      "category": "relics",
+      "rarity": "Legendary",
+      "count": 1,
+      "fallback_shape": "trophy",
+      "stats": "+30 Charisma · Grand Prize",
+      "lore": "Polished solid gold trophy prized across kitchens.",
+      "prompt": "crisp 16-bit SNES pixel art gleaming ornate golden teapot trophy"
+    },
+    {
+      "id": "icon_bevel_shield",
+      "name": "Cobalt Crest Shield",
+      "category": "armor",
+      "rarity": "Rare",
+      "count": 1,
+      "fallback_shape": "shield",
+      "stats": "+28 DEF · Stepped Rim",
+      "lore": "Cobalt kite shield trimmed with burnished brass.",
+      "prompt": "crisp 16-bit pixel art royal blue shield with thick golden bevel border"
+    },
+    {
+      "id": "icon_bevel_flask",
+      "name": "Crimson Elixir",
+      "category": "alchemy",
+      "rarity": "Common",
+      "count": 4,
+      "fallback_shape": "flask",
+      "stats": "Restores 200 HP",
+      "lore": "Rich ruby draught in faceted crystal.",
+      "prompt": "crisp 16-bit pixel art faceted ruby health potion bottle with gold neck"
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+/* GameAssetStudio Slice 18 Design Tokens — Deep Midnight Navy & Luminous Cobalt */
+:root {
+  --bg: #070B14;
+  --bg-deep: #050811;
+  --sidebar-bg: #0B1120;
+  --bg-elev: #0E1629;
+  --panel: #111A30;
+  --panel-2: #16223E;
+  --line: rgba(96, 165, 250, 0.16);
+  --line-strong: rgba(96, 165, 250, 0.36);
+  --text: #F1F5F9;
+  --ink: #F1F5F9;
+  --muted: #94A3B8;
+  --dim: #8B9DB8;
+  --accent: #38BDF8;
+  --accent-2: #6366F1;
+  --cobalt: #2563EB;
+  --primary-grad: linear-gradient(135deg, #2563EB 0%, #4F46E5 100%);
+  --accent-glow: rgba(37, 99, 235, 0.22);
+  --teal: #10B981;
+  --teal-bg: rgba(16, 185, 129, 0.14);
+  --amber: #F59E0B;
+  --amber-bg: rgba(245, 158, 11, 0.15);
+  --red: #EF4444;
+  --red-bg: rgba(239, 68, 68, 0.15);
+  --violet: #A78BFA;
+  --radius: 14px;
+  --radius-sm: 9px;
+  --shadow: 0 12px 32px rgba(2, 6, 20, 0.55);
+  --shadow-glow: 0 6px 22px rgba(37, 99, 235, 0.32);
+  --font-sans: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(96, 165, 250, 0.32) #0B1120;
+}
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-track { background: #0B1120; border-radius: 6px; }
+*::-webkit-scrollbar-thumb {
+  background: rgba(96, 165, 250, 0.28);
+  border-radius: 6px;
+  border: 2px solid #0B1120;
+}
+*::-webkit-scrollbar-thumb:hover { background: rgba(96, 165, 250, 0.48); }
+html, body {
+  margin: 0;
+  padding: 0;
+  max-width: 100%;
+  overflow-x: clip;
+  background:
+    radial-gradient(1100px 560px at 18% -8%, rgba(37, 99, 235, 0.14), transparent 60%),
+    radial-gradient(920px 500px at 88% -12%, rgba(99, 102, 241, 0.12), transparent 60%),
+    var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.48;
+  min-height: 100vh;
+}
+
+body.ui-simple .adv-only { display: none !important; }
+body.ui-simple #topQueuePill.adv-only.has-active { display: inline-flex !important; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+button, input, select, textarea { font: inherit; color: inherit; }

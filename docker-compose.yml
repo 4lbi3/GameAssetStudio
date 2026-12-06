@@ -1,0 +1,109 @@
+services:
+  comfyui:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: game-asset-studio:cu130-s38
+    container_name: game-asset-studio
+    restart: unless-stopped
+    cpus: "10"
+    mem_limit: 24g
+    memswap_limit: 28g
+    ports:
+      - "127.0.0.1:8188:8188"
+    shm_size: "16gb"
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    volumes:
+      - game_asset_studio_models:/workspace/ComfyUI/models
+      - ./input:/workspace/ComfyUI/input
+      - ./output:/workspace/ComfyUI/output
+      - ./workflows:/workspace/ComfyUI/user/default/workflows
+      - ./studio_runtime:/workspace/studio_runtime
+      - ./custom_nodes/studio_batch_nodes:/workspace/ComfyUI/custom_nodes/studio_batch_nodes
+    command: ["python3", "main.py", "--listen", "0.0.0.0", "--port", "8188", "--preview-method", "none", "--fast", "fp8_matrix_mult", "cublas_ops", "--disable-fast-disk", "--reserve-vram", "4.0", "--cache-lru", "1"]
+
+  studio-ui:
+    image: game-asset-studio:cu130-s38
+    container_name: game-asset-studio-ui
+    restart: unless-stopped
+    cpus: "4"
+    mem_limit: 6g
+    memswap_limit: 8g
+    depends_on:
+      - comfyui
+    ports:
+      - "127.0.0.1:8190:8190"
+    shm_size: "8gb"
+    environment:
+      - COMFYUI_URL=http://comfyui:8188
+      - AUDIO_SERVICE_URL=http://studio-audio:8192
+      - STUDIO_PORT=8190
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    volumes:
+      - game_asset_studio_models:/workspace/models
+      - ./input:/workspace/input
+      - ./output:/workspace/output
+      - ./profiles:/workspace/profiles
+      - ./scripts:/workspace/scripts
+      - ./studio_runtime:/workspace/studio_runtime
+      - ./studio_ui:/workspace/studio_ui
+      - ./studio_mcp:/workspace/studio_mcp:ro
+      - ./integrations:/workspace/integrations:ro
+    command: ["python3", "-u", "/workspace/studio_ui/server.py"]
+
+  studio-audio:
+    build:
+      context: .
+      dockerfile: Dockerfile.audio
+    image: game-asset-studio-audio:cu130-s60
+    container_name: game-asset-studio-audio
+    restart: unless-stopped
+    cpus: "6"
+    mem_limit: 12g
+    memswap_limit: 16g
+    ports:
+      - "127.0.0.1:8192:8192"
+    shm_size: "4gb"
+    environment:
+      - AUDIO_PORT=8192
+      - AUDIO_MODELS_DIR=/workspace/models/audio
+      - HF_TOKEN=${HF_TOKEN:-}
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    volumes:
+      - game_asset_studio_models:/workspace/models
+      - ./output:/workspace/output
+      - ./studio_audio:/workspace/studio_audio:ro
+      - ./studio_runtime:/workspace/studio_runtime:ro
+      - ./scripts:/workspace/scripts:ro
+    command: ["python3", "-u", "/workspace/studio_audio/server.py"]
+
+volumes:
+  game_asset_studio_models:
+    name: game_asset_studio_models

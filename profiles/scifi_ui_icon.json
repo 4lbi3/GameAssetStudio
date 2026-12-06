@@ -1,0 +1,20 @@
+{
+  "profileName": "scifi_ui_icon",
+  "assetCategory": "ui_icon",
+  "anchor": "center",
+  "description": "High-contrast painted sci-fi tactical hardware, weapon, and module icon for HUDs and loadout grids (centered BiRefNet transparent cutout with zero frame or text).",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "birefnet",
+  "exportSize": 256,
+  "padMargin": 18,
+  "pixelArtGrid": 0,
+  "stylePrefix": "Single isolated hard-surface sci-fi strategy RPG module or tactical equipment icon in crisp painted concept art style with brushed gunmetal titanium, anodized slate armor, subtle cyan holo-emitter glow, and clean top-left studio rim light, complete single object centered cleanly with generous dark margin on all four sides against uniform solid #1B1E24 matte background, zero square frame, zero HUD border, zero pedestal, zero shadow, zero text:",
+  "negativePrompt": "UI frame, card border, hex grid tile, square background box, monitor screen frame, text, letters, numbers, watermark, multiple separate items, monochrome wireframe, cropped edges, blurry"
+}

@@ -1,0 +1,142 @@
+{
+  "id": "retro_arcade_neon",
+  "name": "Retro Arcade Neon",
+  "badge": "Fighter HUD",
+  "available": true,
+  "builtin": true,
+  "default_layout": "hud",
+  "description": "High-impact 1980s/90s coin-op arcade fighter UI with electric cyan/magenta bevels, golden KO highlights, and bold chamfered corners.",
+  "surface_texture_prompt": "seamless flat 16-bit arcade cabinet metallic grid background tile with subtle scanline texture, uniform dark midnight indigo lighting, no borders, no text",
+  "default_design_system": {
+    "preset": "retro_arcade_neon",
+    "geometry_style": "pixel_crisp",
+    "palette": {
+      "panel_bg": "#1B1236",
+      "panel_bg_deep": "#0D081D",
+      "panel_sub_bg": "#261B4D",
+      "border_dark": "#080412",
+      "border_metal": "#22D3EE",
+      "accent_gold": "#FACC15",
+      "accent_gold_bright": "#FEF08A",
+      "text_primary": "#FFFFFF",
+      "text_muted": "#C4B5FD",
+      "vital_1": "#F43F5E",
+      "vital_2": "#10B981",
+      "vital_3": "#38BDF8",
+      "slot_selected_glow": "#FACC15"
+    },
+    "textures": {
+      "surface_finish": "bold 1980s arcade cabinet double-bevel frame with bright cyan neon rim and gold rivets",
+      "icon_profile": "pixel_ui_icon.json",
+      "grain_strength": 0.06
+    },
+    "buttons": {
+      "height": 44,
+      "states": ["normal", "hover", "pressed", "focus", "disabled"],
+      "font_size": 15
+    },
+    "icons": {
+      "size": 128,
+      "slot_padding": 8,
+      "style": "bold 16-bit arcade brawler item badge"
+    },
+    "spacing": {
+      "window_pad": 16,
+      "panel_pad": 10,
+      "slot_gap": 8,
+      "section_gap": 10
+    },
+    "nine_slice_margins": {
+      "panel_window": [28, 28, 28, 28],
+      "panel_sub": [18, 18, 18, 18],
+      "panel_tooltip": [18, 18, 18, 18],
+      "frame_header": [22, 12, 22, 12],
+      "separator_ornate": [26, 4, 26, 4],
+      "slot_empty": [12, 12, 12, 12],
+      "slot_normal": [12, 12, 12, 12],
+      "slot_selected": [12, 12, 12, 12],
+      "button_normal": [16, 12, 16, 12],
+      "button_hover": [16, 12, 16, 12],
+      "button_pressed": [16, 12, 16, 12],
+      "button_focus": [16, 12, 16, 12],
+      "button_disabled": [16, 12, 16, 12],
+      "tab_normal": [14, 10, 14, 8],
+      "tab_selected": [14, 10, 14, 8],
+      "tab_hover": [14, 10, 14, 8],
+      "bar_frame": [12, 8, 12, 8],
+      "bar_fill_health": [6, 4, 6, 4],
+      "bar_fill_stamina": [6, 4, 6, 4],
+      "bar_fill_mana": [6, 4, 6, 4]
+    },
+    "typography": {
+      "heading_font_names": ["Press Start 2P", "VT323", "Courier New", "Liberation Mono", "DejaVu Sans Mono"],
+      "body_font_names": ["Press Start 2P", "Courier New", "Liberation Mono", "DejaVu Sans Mono", "Segoe UI"],
+      "title_size": 20,
+      "heading_size": 16,
+      "body_size": 13,
+      "caption_size": 11
+    },
+    "scale": 1.0
+  },
+  "ui_copy": {
+    "window_title": "ARCADE BATTLE",
+    "currency_text": "INSERT COIN · 99",
+    "vitals_heading": "FIGHTER METERS",
+    "hint_text": "Press Punch, Kick, Special, or Super when Rage hits 100%.",
+    "empty_slot_title": "Empty Move",
+    "empty_slot_subtitle": "Open Slot",
+    "empty_slot_stats": "Ready for special move.",
+    "empty_slot_lore": "Equip a fighter ability.",
+    "tabs": [
+      {"title": "Roster", "categories": []},
+      {"title": "Strikes", "categories": ["weapons", "armor"]},
+      {"title": "Boosts", "categories": ["alchemy", "relics"]}
+    ],
+    "vitals": [
+      {"key": "vital_1", "label": "HP", "current": 500, "max": 500, "variation": "HealthBar"},
+      {"key": "vital_2", "label": "RAGE", "current": 210, "max": 300, "variation": "StaminaBar"},
+      {"key": "vital_3", "label": "SUPER", "current": 180, "max": 200, "variation": "ManaBar"}
+    ],
+    "actions": ["FIGHT!", "VERSUS", "TRAINING", "MOVES", "EXIT"],
+    "dialogue_speaker": "CHALLENGER",
+    "dialogue_text": "Round 1 — READY! Bring your fiercest finisher before the timer runs dry!",
+    "dialogue_choices": ["Bring It On!", "Inspect Move List", "Practice Combo", "Switch Nan"],
+    "menu_subtitle": "COIN-OP 1988 EDITION",
+    "menu_items": ["ARCADE", "VERSUS 2P", "TRAINING", "OPTIONS", "CREDITS"]
+  },
+  "default_icons": [
+    {
+      "id": "icon_arcade_crest",
+      "name": "Champion Crest",
+      "category": "relics",
+      "rarity": "Legendary",
+      "count": 1,
+      "fallback_shape": "crown",
+      "stats": "+99 Hype · Finals Trophy",
+      "lore": "Blazing golden coin-op winner emblem.",
+      "prompt": "crisp 16-bit arcade pixel art gleaming golden champion fist emblem with neon cyan border"
+    },
+    {
+      "id": "icon_arcade_gloves",
+      "name": "Turbo Brawler Gloves",
+      "category": "weapons",
+      "rarity": "Epic",
+      "count": 1,
+      "fallback_shape": "sword",
+      "stats": "+24 ATK · +2 Speed",
+      "lore": "Heavy studded street-fighter gauntlets.",
+      "prompt": "crisp 16-bit arcade pixel art red studded brawler boxing gloves"
+    },
+    {
+      "id": "icon_arcade_tonic",
+      "name": "Fizzy Rage Pop",
+      "category": "alchemy",
+      "rarity": "Rare",
+      "count": 3,
+      "fallback_shape": "flask",
+      "stats": "+50% Super Meter",
+      "lore": "Vintage 1988 arcade vending soda.",
+      "prompt": "crisp 16-bit pixel art glowing cyan fizzy energy soda can"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+# Lightweight override for 12 GB VRAM GPUs (RTX 3060 12GB / 4070) and 16-32 GB host RAM systems.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.lite.yml up -d
+services:
+  comfyui:
+    cpus: "6"
+    mem_limit: 14g
+    memswap_limit: 20g
+    shm_size: "4gb"
+    command: ["python3", "main.py", "--listen", "0.0.0.0", "--port", "8188", "--preview-method", "none", "--fast", "fp8_matrix_mult", "cublas_ops", "--disable-fast-disk", "--reserve-vram", "${COMFY_RESERVE_VRAM:-2.0}", "--cache-lru", "0"]
+
+  studio-ui:
+    cpus: "4"
+    mem_limit: 4g
+    memswap_limit: 6g
+    shm_size: "2gb"
+
+  studio-audio:
+    profiles: ["audio"]
+    cpus: "4"
+    mem_limit: 8g
+    memswap_limit: 12g
+    shm_size: "2gb"

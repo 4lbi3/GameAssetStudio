@@ -1,0 +1,235 @@
+{
+  "id": "dark_fantasy",
+  "name": "Dark Fantasy",
+  "badge": "Starter",
+  "available": true,
+  "builtin": true,
+  "description": "Forged dark iron, weathered antique gold filigree, rich crimson/emerald/mana vitals, and painterly RPG inventory items.",
+  "surface_texture_prompt": "seamless flat dark weathered basalt stone and oiled hammered charcoal iron texture, subtle fine grain, uniform matte lighting, no borders, no objects, no text",
+  "default_design_system": {
+    "preset": "dark_fantasy",
+    "geometry_style": "ornate_bevel",
+    "palette": {
+      "panel_bg": "#151922",
+      "panel_bg_deep": "#0E1118",
+      "panel_sub_bg": "#1B212E",
+      "border_dark": "#262C3B",
+      "border_metal": "#5A4D41",
+      "accent_gold": "#C89B4C",
+      "accent_gold_bright": "#F0CA7A",
+      "text_primary": "#EFE6D5",
+      "text_muted": "#A9A195",
+      "vital_1": "#B9323B",
+      "vital_2": "#2F8E57",
+      "vital_3": "#2E6FB8",
+      "slot_selected_glow": "#E7B95D"
+    },
+    "textures": {
+      "surface_finish": "weathered obsidian slate and hammered dark bronze",
+      "icon_profile": "dark_fantasy_ui_icon.json",
+      "grain_strength": 0.14
+    },
+    "buttons": {
+      "height": 42,
+      "states": ["normal", "hover", "pressed", "focus", "disabled"],
+      "font_size": 15
+    },
+    "icons": {
+      "size": 128,
+      "slot_padding": 10,
+      "style": "hand-painted dark-fantasy RPG item icon, forged iron & antique gold"
+    },
+    "spacing": {
+      "window_pad": 18,
+      "panel_pad": 12,
+      "slot_gap": 10,
+      "section_gap": 12
+    },
+    "nine_slice_margins": {
+      "panel_window": [36, 36, 36, 36],
+      "panel_sub": [24, 24, 24, 24],
+      "panel_tooltip": [24, 24, 24, 24],
+      "frame_header": [28, 12, 28, 12],
+      "separator_ornate": [36, 4, 36, 4],
+      "slot_empty": [14, 14, 14, 14],
+      "slot_normal": [14, 14, 14, 14],
+      "slot_selected": [14, 14, 14, 14],
+      "button_normal": [20, 14, 20, 14],
+      "button_hover": [20, 14, 20, 14],
+      "button_pressed": [20, 14, 20, 14],
+      "button_focus": [20, 14, 20, 14],
+      "button_disabled": [20, 14, 20, 14],
+      "tab_normal": [16, 12, 16, 10],
+      "tab_selected": [16, 12, 16, 10],
+      "tab_hover": [16, 12, 16, 10],
+      "bar_frame": [14, 10, 14, 10],
+      "bar_fill_health": [8, 6, 8, 6],
+      "bar_fill_stamina": [8, 6, 8, 6],
+      "bar_fill_mana": [8, 6, 8, 6]
+    },
+    "typography": {
+      "heading_font_names": ["Georgia", "Palatino Linotype", "Book Antiqua", "Liberation Serif", "Noto Serif", "DejaVu Serif"],
+      "body_font_names": ["Segoe UI", "Inter", "Noto Sans", "Liberation Sans", "DejaVu Sans"],
+      "title_size": 20,
+      "heading_size": 16,
+      "body_size": 14,
+      "caption_size": 12
+    },
+    "scale": 1.0
+  },
+  "ui_copy": {
+    "window_title": "ADVENTURER'S SATCHEL",
+    "currency_text": "2,480 Gold",
+    "vitals_heading": "Character Vitals",
+    "hint_text": "Select an inventory slot with mouse, keyboard, or gamepad.",
+    "empty_slot_title": "Empty Satchel Slot",
+    "empty_slot_subtitle": "Available Space",
+    "empty_slot_stats": "Drag or loot an item to store here.",
+    "empty_slot_lore": "No item currently selected.",
+    "tabs": [
+      {"title": "All Gear", "categories": []},
+      {"title": "Weapons & Armor", "categories": ["weapons", "armor"]},
+      {"title": "Alchemy & Relics", "categories": ["alchemy", "relics"]}
+    ],
+    "vitals": [
+      {"key": "health", "label": "Health", "current": 420, "max": 500, "variation": "HealthBar"},
+      {"key": "stamina", "label": "Stamina", "current": 180, "max": 220, "variation": "StaminaBar"},
+      {"key": "mana", "label": "Mana", "current": 310, "max": 360, "variation": "ManaBar"}
+    ],
+    "actions": ["Equip", "Use Item", "Compare", "Drop", "Sell"]
+  },
+  "default_icons": [
+    {
+      "id": "icon_sword",
+      "name": "Sunforged Longsword",
+      "category": "weapons",
+      "rarity": "Rare",
+      "count": 1,
+      "fallback_shape": "blade",
+      "stats": "+24 Attack · +8% Crit",
+      "lore": "Tempered steel blade inlaid with runic brass along the fuller.",
+      "prompt": "ornate dark-fantasy steel longsword with golden dragon-wing crossguard and ruby pommel, angled diagonally, gleaming edge"
+    },
+    {
+      "id": "icon_shield",
+      "name": "Bulwark Heater Shield",
+      "category": "armor",
+      "rarity": "Rare",
+      "count": 1,
+      "fallback_shape": "shield",
+      "stats": "+32 Armor · +15% Block",
+      "lore": "Heavy dark-iron heater shield riveted with an engraved amber boss.",
+      "prompt": "medieval dark-fantasy forged iron heater shield with antique gold trim rivets and central amber crest emblem, front-three-quarter angle"
+    },
+    {
+      "id": "icon_helm",
+      "name": "Ironwarden Greathelm",
+      "category": "armor",
+      "rarity": "Uncommon",
+      "count": 1,
+      "fallback_shape": "helm",
+      "stats": "+18 Armor · +6 Vitality",
+      "lore": "Fluted barbute helm crowned with tarnished bronze filigree.",
+      "prompt": "dark-fantasy knight fluted steel helmet barbute with bronze visor trim and subtle warm rim highlight, facing three-quarter right"
+    },
+    {
+      "id": "icon_armor",
+      "name": "Emberplate Cuirass",
+      "category": "armor",
+      "rarity": "Epic",
+      "count": 1,
+      "fallback_shape": "plate",
+      "stats": "+44 Armor · +12 Fire Resist",
+      "lore": "Layered dark-steel breastplate bound with oiled leather straps.",
+      "prompt": "dark-fantasy layered black iron chestplate armor cuirass with gold filigree shoulder buckles and brown leather straps"
+    },
+    {
+      "id": "icon_potion_health",
+      "name": "Crimson Vitality Elixir",
+      "category": "alchemy",
+      "rarity": "Common",
+      "count": 4,
+      "fallback_shape": "flask",
+      "stats": "Restores 220 Health",
+      "lore": "Thick glass alchemical vial brimming with luminescent ruby draught.",
+      "prompt": "dark-fantasy faceted crystal flask potion filled with glowing crimson red liquid, ornate brass neck ring and cork stopper"
+    },
+    {
+      "id": "icon_potion_mana",
+      "name": "Astral Mana Phial",
+      "category": "alchemy",
+      "rarity": "Common",
+      "count": 3,
+      "fallback_shape": "flask_blue",
+      "stats": "Restores 180 Mana",
+      "lore": "Silver-chased sapphire bottle swirling with arcane starlight.",
+      "prompt": "dark-fantasy teardrop glass potion bottle filled with luminous sapphire blue mana liquid, silver filigree stopper and wax seal"
+    },
+    {
+      "id": "icon_ring",
+      "name": "Signet of Cinders",
+      "category": "relics",
+      "rarity": "Epic",
+      "count": 1,
+      "fallback_shape": "ring",
+      "stats": "+12 Spell Power · +5% Haste",
+      "lore": "Beveled gold band cradling a cabochon garnet eye.",
+      "prompt": "ornate dark-fantasy thick engraved gold signet ring set with a glowing fiery amber gemstone, crisp three-quarter view"
+    },
+    {
+      "id": "icon_amulet",
+      "name": "Warden's Talisman",
+      "category": "relics",
+      "rarity": "Rare",
+      "count": 1,
+      "fallback_shape": "amulet",
+      "stats": "+14 Spirit · +10% Mana Regen",
+      "lore": "Suspended silver medallion housing a prism of moonlit quartz.",
+      "prompt": "dark-fantasy ornate bronze and silver medallion amulet pendant with glowing turquoise jewel core and short chain loop"
+    },
+    {
+      "id": "icon_scroll",
+      "name": "Scroll of Ironskin",
+      "category": "alchemy",
+      "rarity": "Uncommon",
+      "count": 2,
+      "fallback_shape": "scroll",
+      "stats": "+25 Armor for 30s",
+      "lore": "Parchment bound in red wax bearing an arcane seal.",
+      "prompt": "rolled medieval dark-fantasy aged parchment spell scroll tied with red ribbon and gleaming crimson wax seal, no readable words"
+    },
+    {
+      "id": "icon_boots",
+      "name": "Stridewalker Greaves",
+      "category": "armor",
+      "rarity": "Uncommon",
+      "count": 1,
+      "fallback_shape": "boots",
+      "stats": "+14 Armor · +10% Speed",
+      "lore": "Supple leather riding boots reinforced with bronze shin plates.",
+      "prompt": "dark-fantasy pair of rugged oiled leather RPG traveler boots with forged iron shin guards and brass buckles"
+    },
+    {
+      "id": "icon_gem",
+      "name": "Heartstone Prism",
+      "category": "relics",
+      "rarity": "Legendary",
+      "count": 1,
+      "fallback_shape": "crystal",
+      "stats": "+15 All Attributes",
+      "lore": "Faceted sun-amber crystal humming with dormant ancient warmth.",
+      "prompt": "radiant faceted golden amber dungeon gem crystal shard resting upright with sharp clean facets and warm inner glow"
+    },
+    {
+      "id": "icon_coin_pouch",
+      "name": "Gilded Coin Satchel",
+      "category": "relics",
+      "rarity": "Common",
+      "count": 12,
+      "fallback_shape": "pouch",
+      "stats": "+250 Gold Coins",
+      "lore": "Stitched hide pouch bulging with stamped crown pieces.",
+      "prompt": "dark-fantasy weathered brown leather drawstring coin pouch tied with gold cord and a few gleaming gold coins spilling near opening"
+    }
+  ]
+}

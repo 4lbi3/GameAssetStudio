@@ -1,0 +1,80 @@
+FROM python:3.12-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONPATH=/workspace:/opt/ACE-Step-1.5
+ENV AUDIO_PORT=8192
+ENV AUDIO_MODELS_DIR=/workspace/models/audio
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git \
+    curl \
+    ffmpeg \
+    libsndfile1 \
+    sox \
+    libsox-fmt-all \
+    build-essential \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace
+
+# Install PyTorch CUDA 13.0 wheel matching RTX 5070 Ti (Blackwell sm_120)
+RUN pip3 install --no-cache-dir \
+    torch torchvision torchaudio \
+    --index-url https://download.pytorch.org/whl/cu130
+
+# Core audio DSP, pinned Transformers/Diffusers/HF Hub compatibility stack, and aiohttp server deps
+RUN pip3 install --no-cache-dir \
+    aiohttp \
+    numpy \
+    scipy \
+    soundfile \
+    librosa \
+    omegaconf \
+    pyyaml \
+    tqdm \
+    "huggingface-hub==0.36.2" \
+    safetensors \
+    einops \
+    "transformers==4.57.3" \
+    "diffusers==0.35.2" \
+    "accelerate==1.12.0" \
+    sentencepiece \
+    protobuf \
+    sox \
+    onnx \
+    onnxruntime \
+    resemble-perth \
+    conformer \
+    pyloudnorm \
+    pykakasi \
+    torchlibrosa \
+    "datasets==3.6.0"
+
+# Slice 61-63 model frontends + lightweight sub-deps (--no-deps preserves cu130 torch + pinned transformers/diffusers)
+RUN pip3 install --no-cache-dir --no-deps \
+    stable-audio-tools \
+    tangoflux \
+    qwen-tts \
+    chatterbox-tts \
+    s3tokenizer \
+    spacy-pkuseg \
+    alias-free-torch \
+    auraloss \
+    descript-audio-codec \
+    einops-exts \
+    ema-pytorch \
+    encodec \
+    k-diffusion \
+    local-attention \
+    PyWavelets \
+    v-diffusion-pytorch \
+    vector-quantize-pytorch || true \
+    && (git clone --depth 1 https://github.com/ACE-Step/ACE-Step-1.5.git /opt/ACE-Step-1.5 || true)
+
+RUN pip3 install --no-cache-dir loguru toml diskcache einx && pip3 install --no-cache-dir --no-deps peft hyper-connections torch-einops-utils
+
+EXPOSE 8192
+
+CMD ["python3", "-u", "/workspace/studio_audio/server.py"]

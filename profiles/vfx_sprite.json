@@ -1,0 +1,19 @@
+{
+  "profileName": "vfx_sprite",
+  "assetCategory": "vfx",
+  "description": "Genre-neutral glowing 2D game VFX core sprite centered on pure pitch-black background for additive or transparent flipbook extraction.",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "none",
+  "exportSize": 256,
+  "padMargin": 12,
+  "pixelArtGrid": 0,
+  "stylePrefix": "single centered luminous 2D game visual effect sprite isolated completely inside pure solid #000000 pitch-black background, vibrant radiant energy core fading cleanly into pure black before reaching edges, crisp clean VFX art, zero border, zero UI, zero floor, zero text:",
+  "negativePrompt": "white background, grey background, UI frame, square box, character, environment, ground, horizon, text, letters, watermark, cropped edges"
+}

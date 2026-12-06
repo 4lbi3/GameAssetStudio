@@ -1,0 +1,20 @@
+{
+  "profileName": "hd2d_monster_sprite",
+  "assetCategory": "character",
+  "anchor": "bottom-center",
+  "description": "High-detail 2.5D painterly dark-fantasy HD-2D monster battle sprite in consistent 3/4 front-right stance (engine-ready transparent BiRefNet cutout for Sprite3D billboards).",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "birefnet",
+  "exportSize": 384,
+  "padMargin": 16,
+  "pixelArtGrid": 0,
+  "stylePrefix": "High-detail 2.5D painterly dark-fantasy RPG creature battle sprite in crisp three-quarter front-right combat stance facing right, complete full creature silhouette visible with generous margin on all four sides, rich tactile surface materials matching the subject, subtle warm top-left studio lighting with clean rim separation (NOT a close-up portrait or splash art), isolated cleanly on uniform solid #1B1E24 dark neutral matte background with no ground plane, no cast shadow, no pedestal, no text:",
+  "negativePrompt": "splash art, close-up portrait, head shot, environment background, grass, ground plane, stone pedestal, rock base, cast shadow, cropped feet, cropped tail, cropped wings, facing left, flat comic ink outline, cel shaded cartoon, chibi, blurry, text, watermark, signature, multiple creatures, split screen"
+}

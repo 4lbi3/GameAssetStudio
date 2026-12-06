@@ -1,0 +1,175 @@
+{
+  "id": "retro_pixel",
+  "name": "Retro Pixel Art",
+  "badge": "Starter",
+  "available": true,
+  "builtin": true,
+  "default_layout": "inventory",
+  "description": "Crisp nearest-neighbor 16-bit pixel frames, stepped corners, emerald/amber retro bars, and pixel-grid item icons.",
+  "surface_texture_prompt": "seamless flat 16-bit pixel art dark slate stone brick background tile, subtle dithered grain, uniform flat lighting, no borders, no objects, no text",
+  "default_design_system": {
+    "preset": "retro_pixel",
+    "geometry_style": "pixel_crisp",
+    "palette": {
+      "panel_bg": "#1B2234",
+      "panel_bg_deep": "#0F131F",
+      "panel_sub_bg": "#242E45",
+      "border_dark": "#090B12",
+      "border_metal": "#4E6288",
+      "accent_gold": "#E6A832",
+      "accent_gold_bright": "#FFE26A",
+      "text_primary": "#F4F6FA",
+      "text_muted": "#9AA8C7",
+      "vital_1": "#D93848",
+      "vital_2": "#38B764",
+      "vital_3": "#3B82F6",
+      "slot_selected_glow": "#FFE26A"
+    },
+    "textures": {
+      "surface_finish": "crisp 16-bit stepped slate bevels with bright gold highlight",
+      "icon_profile": "pixel_ui_icon.json",
+      "grain_strength": 0.08
+    },
+    "buttons": {
+      "height": 40,
+      "states": ["normal", "hover", "pressed", "focus", "disabled"],
+      "font_size": 14
+    },
+    "icons": {
+      "size": 128,
+      "slot_padding": 8,
+      "style": "crisp 16-bit pixel art RPG item icon"
+    },
+    "spacing": {
+      "window_pad": 16,
+      "panel_pad": 10,
+      "slot_gap": 8,
+      "section_gap": 10
+    },
+    "nine_slice_margins": {
+      "panel_window": [24, 24, 24, 24],
+      "panel_sub": [16, 16, 16, 16],
+      "panel_tooltip": [16, 16, 16, 16],
+      "frame_header": [20, 10, 20, 10],
+      "separator_ornate": [24, 4, 24, 4],
+      "slot_empty": [10, 10, 10, 10],
+      "slot_normal": [10, 10, 10, 10],
+      "slot_selected": [10, 10, 10, 10],
+      "button_normal": [14, 10, 14, 10],
+      "button_hover": [14, 10, 14, 10],
+      "button_pressed": [14, 10, 14, 10],
+      "button_focus": [14, 10, 14, 10],
+      "button_disabled": [14, 10, 14, 10],
+      "tab_normal": [12, 10, 12, 8],
+      "tab_selected": [12, 10, 12, 8],
+      "tab_hover": [12, 10, 12, 8],
+      "bar_frame": [10, 8, 10, 8],
+      "bar_fill_health": [6, 4, 6, 4],
+      "bar_fill_stamina": [6, 4, 6, 4],
+      "bar_fill_mana": [6, 4, 6, 4]
+    },
+    "typography": {
+      "heading_font_names": ["Press Start 2P", "VT323", "Courier New", "Liberation Mono", "DejaVu Sans Mono"],
+      "body_font_names": ["Courier New", "Liberation Mono", "DejaVu Sans Mono", "Segoe UI", "DejaVu Sans"],
+      "title_size": 19,
+      "heading_size": 15,
+      "body_size": 13,
+      "caption_size": 11
+    },
+    "scale": 1.0
+  },
+  "ui_copy": {
+    "window_title": "HERO PACK",
+    "currency_text": "980 Coins",
+    "vitals_heading": "Party Status",
+    "hint_text": "Pick a slot with D-pad, arrow keys, or pointer.",
+    "empty_slot_title": "Empty Slot",
+    "empty_slot_subtitle": "Open Pocket",
+    "empty_slot_stats": "Ready for loot.",
+    "empty_slot_lore": "Nothing stored here yet.",
+    "tabs": [
+      {"title": "All Loot", "categories": []},
+      {"title": "Gear", "categories": ["weapons", "armor"]},
+      {"title": "Items", "categories": ["alchemy", "relics"]}
+    ],
+    "vitals": [
+      {"key": "vital_1", "label": "HP", "current": 340, "max": 400, "variation": "HealthBar"},
+      {"key": "vital_2", "label": "SP", "current": 150, "max": 180, "variation": "StaminaBar"},
+      {"key": "vital_3", "label": "MP", "current": 220, "max": 260, "variation": "ManaBar"}
+    ],
+    "actions": ["Equip", "Use", "Check", "Toss", "Trade"],
+    "dialogue_speaker": "Town Elder",
+    "dialogue_text": "Brave hero, the pixelated cavern awaits past the northern bridge. Pack a red potion before you descend!",
+    "dialogue_choices": ["Accept Quest", "Ask About Cavern", "Check Bag", "Not Ready Yet"],
+    "menu_subtitle": "16-Bit Adventure Edition",
+    "menu_items": ["New Adventure", "Continue", "Options", "Controls", "Secret Stage"]
+  },
+  "default_icons": [
+    {
+      "id": "icon_pixel_blade",
+      "name": "Hero Shortblade",
+      "category": "weapons",
+      "rarity": "Rare",
+      "count": 1,
+      "fallback_shape": "blade",
+      "stats": "+18 ATK · Crisp Edge",
+      "lore": "Tempered 16-bit steel sword with brass guard.",
+      "prompt": "crisp 16-bit pixel art steel broadsword with golden hilt and ruby pommel"
+    },
+    {
+      "id": "icon_pixel_buckler",
+      "name": "Oakwood Buckler",
+      "category": "armor",
+      "rarity": "Common",
+      "count": 1,
+      "fallback_shape": "shield",
+      "stats": "+14 DEF · Light",
+      "lore": "Sturdy pixel-rim wooden shield reinforced with iron studs.",
+      "prompt": "crisp 16-bit pixel art round iron-trimmed oak shield with gold boss"
+    },
+    {
+      "id": "icon_pixel_potion",
+      "name": "Ruby Heart Flask",
+      "category": "alchemy",
+      "rarity": "Common",
+      "count": 5,
+      "fallback_shape": "flask",
+      "stats": "Restores 150 HP",
+      "lore": "Bubbling red glass bottle prized by dungeon crawlers.",
+      "prompt": "crisp 16-bit pixel art glowing red glass health potion bottle with cork"
+    },
+    {
+      "id": "icon_pixel_ether",
+      "name": "Sky Mana Vial",
+      "category": "alchemy",
+      "rarity": "Common",
+      "count": 3,
+      "fallback_shape": "flask_blue",
+      "stats": "Restores 100 MP",
+      "lore": "Cool azure tonic shimmering with condensed starlight.",
+      "prompt": "crisp 16-bit pixel art luminous blue magic potion vial with silver cap"
+    },
+    {
+      "id": "icon_pixel_gem",
+      "name": "Sunshard Crystal",
+      "category": "relics",
+      "rarity": "Epic",
+      "count": 1,
+      "fallback_shape": "crystal",
+      "stats": "+10 Luck · +10% Gold",
+      "lore": "A sharp facet crystal left behind by dungeon slimes.",
+      "prompt": "crisp 16-bit pixel art gleaming golden amber gem crystal"
+    },
+    {
+      "id": "icon_pixel_scroll",
+      "name": "Warp Map Scroll",
+      "category": "relics",
+      "rarity": "Uncommon",
+      "count": 2,
+      "fallback_shape": "scroll",
+      "stats": "Fast Return to Town",
+      "lore": "Pixel-drawn parchment inked with a red wax seal.",
+      "prompt": "crisp 16-bit pixel art tied parchment map scroll with red wax seal"
+    }
+  ]
+}

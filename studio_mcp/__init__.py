@@ -1,0 +1,1 @@
+"""GameAssetStudio MCP bridge package."""

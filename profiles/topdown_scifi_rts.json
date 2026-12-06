@@ -1,0 +1,20 @@
+{
+  "profileName": "topdown_scifi_rts",
+  "assetCategory": "still",
+  "anchor": "center",
+  "description": "Un-distilled 2.5D pre-rendered PBR top-down sci-fi game sprites (90-degree overhead, weathered PBR metal/ceramic, soft ambient occlusion, NO comic outlines, NO weapon sockets).",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "birefnet",
+  "exportSize": 256,
+  "padMargin": 10,
+  "pixelArtGrid": 0,
+  "stylePrefix": "Viewed directly from above by a strict 90-degree vertical overhead orthographic game camera looking straight down, facing right (positive X). Pre-rendered high-detail 2.5D PBR RTS game sprite render with physically based weathered painted steel and ceramic textures, subtle scratches, micro-rivets, soft ambient occlusion in panel seams, and crisp beveled metallic specular highlights (no thick black cartoon outlines, no comic-book cel shading). Continuous solid sealed central upper hull armor with zero circular turret sockets, zero dark mounting holes, and zero mounted gun barrels. Cleanly isolated centered on uniform solid #1B1E24 dark neutral matte background, zero ground, zero drop shadows, zero text:",
+  "negativePrompt": "thick black outlines, comic book ink lines, cartoon, anime, cel shaded, flat vector illustration, painted circular turret ring, turret hole, weapon socket, open mounting hole, mounted cannon barrel, isometric, 3/4 view, side view, tilted perspective, ground shadow, text, watermark, blurry"
+}

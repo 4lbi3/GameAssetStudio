@@ -1,0 +1,21 @@
+{
+  "profileName": "arcade_stage_backdrop",
+  "assetCategory": "world_backdrop",
+  "description": "Wide 16:9 late-1980s retro arcade fighting game stage backdrop with flat lower combat floor plane and rich hand-drawn pixel-art scenery.",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 1024,
+  "height": 576,
+  "cutout": "none",
+  "exportSize": 0,
+  "padMargin": 0,
+  "pixelArtGrid": 0,
+  "cameraLock": "strict side-on 2D arcade fighting game stage backdrop camera with a completely open, empty, flat horizontal walkable combat floor plane across the entire lower 35% of the screen, keeping all furniture, tables, counters, and props pushed strictly behind the floor zone or off to the left/right edges",
+  "negativeLock": "foreground fighters, playable characters, coffee table in center foreground, blocking foreground furniture, center obstacle blocking fighters, health bars, timer numbers, HUD overlay, UI panel border, arcade bezel, speech bubble, split screen, collage, isometric camera, text watermark",
+  "stylePrefix": "Late-1980s retro 2D arcade fighting game stage background, detailed hand-drawn 16-bit arcade pixel art environment, wide full-bleed scenic composition with completely open empty flat horizontal walkable combat floor across the lower 35% (no center coffee table or blocking foreground furniture), rich lighting and parallax depth pushed behind the arena lane, zero foreground fighters, zero HUD, zero text:",
+  "negativePrompt": "fighters, wrestlers, sprites fighting in foreground, center foreground table, center coffee table, blocking foreground obstacle, health bar, KO text, HUD overlay, timer, UI frame, arcade cabinet border, isometric, top-down, blurry, watermark"
+}

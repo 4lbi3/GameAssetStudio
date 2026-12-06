@@ -1,0 +1,35 @@
+# CPU-only Studio UI + MCP bridge connecting to a remote/cloud ComfyUI endpoint (RunPod, vast.ai, LAN PC).
+# Works on macOS (Apple Silicon / Intel), AMD GPU machines, and low-VRAM laptops with zero local NVIDIA GPU.
+# Usage:
+#   COMFYUI_URL=https://your-remote-comfyui:8188 docker compose -f docker-compose.remote.yml up -d --build
+services:
+  studio-ui:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        INSTALL_SAGEATTN2: "0"
+    container_name: game-asset-studio-ui
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${STUDIO_PORT:-8190}:8190"
+    environment:
+      - COMFYUI_URL=${COMFYUI_URL:-http://host.docker.internal:8188}
+      - AUDIO_SERVICE_URL=${AUDIO_SERVICE_URL:-http://127.0.0.1:8192}
+      - STUDIO_PORT=8190
+      - STUDIO_NVFP4=${STUDIO_NVFP4:-auto}
+    volumes:
+      - game_asset_studio_models:/workspace/models
+      - ./input:/workspace/input
+      - ./output:/workspace/output
+      - ./profiles:/workspace/profiles
+      - ./scripts:/workspace/scripts
+      - ./studio_runtime:/workspace/studio_runtime
+      - ./studio_ui:/workspace/studio_ui
+      - ./studio_mcp:/workspace/studio_mcp:ro
+      - ./integrations:/workspace/integrations:ro
+    command: ["python3", "-u", "/workspace/studio_ui/server.py"]
+
+volumes:
+  game_asset_studio_models:
+    name: game_asset_studio_models

@@ -1,0 +1,21 @@
+{
+  "profileName": "arcade_fighter_sprite",
+  "assetCategory": "character",
+  "description": "Late-1980s retro 2D arcade fighting game character sprite facing right on clean 96px pixel grid.",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "birefnet",
+  "exportSize": 512,
+  "padMargin": 16,
+  "pixelArtGrid": 96,
+  "pixelColors": 48,
+  "anchor": "bottom-center",
+  "stylePrefix": "Late-1980s retro 2D arcade fighting game character sprite facing right in a grounded full-body combat stance, bold readable silhouette, crisp dark pixel outer outline, expressive arcade shading clusters, full head-to-toe framing with wide margin on uniform solid #1B1E24 slate background, zero floor shadow, zero stage scenery, zero text:",
+  "negativePrompt": "photorealistic, blurry gradients, smooth 3D render, perspective background, isometric, 3/4 top-down, cropped feet, splash art portrait, health bar, HUD, arcade cabinet, floor cast shadow, text, letters, watermark"
+}

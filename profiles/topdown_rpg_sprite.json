@@ -1,0 +1,20 @@
+{
+  "profileName": "topdown_rpg_sprite",
+  "assetCategory": "character",
+  "anchor": "bottom-center",
+  "description": "Balanced 3/4 top-down RPG character, hero, NPC, and dungeon creature sprite with neutral painterly shading on transparent BiRefNet cutout.",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "birefnet",
+  "exportSize": 256,
+  "padMargin": 16,
+  "pixelArtGrid": 0,
+  "stylePrefix": "High-craft painterly 2D top-down RPG sprite in clear three-quarter overhead-front hero view facing right, full body silhouette with readable limbs and silhouette spacing on all four sides, cohesive hand-painted shading with crisp edge separation and balanced neutral top-left diffuse lighting (NOT a bust or zoomed portrait), isolated cleanly on uniform solid #1B1E24 dark neutral matte background with no ground plane, no floor tile, no pedestal, and no cast shadow:",
+  "negativePrompt": "splash art, close-up portrait, head shot, cropped boots, cropped head, sci-fi armor unless requested, environment background, floor tiles, grass, ground plane, stone pedestal, cast shadow, blurry, collage, split screen, multiple characters, text, watermark"
+}

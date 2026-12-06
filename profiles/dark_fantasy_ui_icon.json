@@ -1,0 +1,20 @@
+{
+  "profileName": "dark_fantasy_ui_icon",
+  "assetCategory": "ui_icon",
+  "anchor": "center",
+  "description": "High-craftsmanship painterly dark-fantasy RPG item icon for inventory grids and tooltips (centered BiRefNet transparent cutout with zero border or text).",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "birefnet",
+  "exportSize": 256,
+  "padMargin": 18,
+  "pixelArtGrid": 0,
+  "stylePrefix": "Single isolated dark-fantasy RPG inventory item icon painted in crisp hand-crafted fantasy illustration style with forged dark iron, weathered bronze, and warm antique gold highlights, subtle warm studio top-left rim light, complete object centered cleanly with generous dark margin on all four sides against uniform solid #1B1E24 matte background, zero square frame, zero UI slot border, zero pedestal, zero shadow, zero text:",
+  "negativePrompt": "UI frame, slot border, square card background, parchment background, marble tile, pedestal, cast shadow, text, letters, numbers, watermark, multiple separate items, flat monochrome silhouette, cropped edges, blurry"
+}

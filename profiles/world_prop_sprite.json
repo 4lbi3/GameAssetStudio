@@ -1,0 +1,20 @@
+{
+  "profileName": "world_prop_sprite",
+  "assetCategory": "world_prop",
+  "anchor": "bottom-center",
+  "description": "Genre-neutral 2D game environment prop sprite profile (centered BiRefNet transparent cutout).",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "birefnet",
+  "exportSize": 256,
+  "padMargin": 16,
+  "pixelArtGrid": 0,
+  "stylePrefix": "single isolated 2D game environment prop object centered cleanly with generous margin on uniform solid #1B1E24 flat matte background, crisp readable silhouette, consistent 2D game art shading, zero floor tile, zero UI frame, zero text:",
+  "negativePrompt": "floor background, ground plane tile, grass patch underneath, UI frame, square card, multiple separate scattered props, cast shadow, text, watermark, cropped edges, blurry"
+}

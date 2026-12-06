@@ -1,0 +1,21 @@
+{
+  "profileName": "pixel_art_retro",
+  "assetCategory": "character",
+  "anchor": "bottom-center",
+  "description": "Clean 2D game sprite automatically downsampled to a crisp nearest-neighbor pixel-art grid with limited palette.",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "birefnet",
+  "exportSize": 512,
+  "padMargin": 16,
+  "pixelArtGrid": 64,
+  "pixelColors": 48,
+  "stylePrefix": "Crisp retro 2D pixel-art style game sprite, clean readable silhouette, dark outer outline, bold readable shading clusters, centered isolated on a clean solid flat backdrop with zero floor shadow and zero text:",
+  "negativePrompt": "photorealistic, blurry gradients, noise, perspective background, text, watermark"
+}

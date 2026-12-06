@@ -1,0 +1,23 @@
+{
+  "profileName": "pixel_ortho_prop",
+  "assetCategory": "world_prop",
+  "anchor": "bottom-center",
+  "description": "Strict flat front-orthographic pixel-art prop/furniture sprite (Stardew / Graveyard Keeper style, zero iso diamond tilt, 64px native grid, dark #1B1E24 matte).",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 512,
+  "height": 512,
+  "cutout": "birefnet",
+  "exportSize": 128,
+  "padMargin": 12,
+  "pixelArtGrid": 64,
+  "pixelColors": 48,
+  "cameraLock": "strict flat front-facing orthographic 2D RPG projection, horizontal base aligned parallel to bottom frame edge, ZERO isometric diamond angle, ZERO 45-degree corner tilt",
+  "negativeLock": "isometric, diamond projection, 45-degree diagonal base, tilted corner perspective, 3/4 angled corner, floor cast shadow",
+  "stylePrefix": "Strict flat front-facing orthographic 2D pixel-art RPG prop and interior furniture sprite (Stardew Valley / Graveyard Keeper flat front-elevation top-down RPG projection, horizontal base aligned straight across bottom edge, NO isometric diamond diagonal, NO 45-degree corner tilt), crisp dark pixel outline, chunky 16-bit shading clusters, centered isolated on flat uniform dark charcoal #1B1E24 matte background with zero floor shadow and zero text:",
+  "negativePrompt": "isometric, diamond projection, 45-degree diagonal base, tilted corner perspective, 3d render, smooth airbrush gradient, blurry, anti-aliased photo, stone pedestal, floor cast shadow, room interior, walls, text, watermark"
+}

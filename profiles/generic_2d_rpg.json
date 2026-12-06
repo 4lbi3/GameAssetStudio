@@ -1,0 +1,20 @@
+{
+  "profileName": "generic_2d_rpg",
+  "assetCategory": "character",
+  "anchor": "bottom-center",
+  "description": "High-detail full-body character game sprite illustration (use sideview_2d_sprite.json or isometric_rpg_sprite.json for orthogonal views).",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "birefnet",
+  "exportSize": 512,
+  "padMargin": 16,
+  "pixelArtGrid": 0,
+  "stylePrefix": "High-detail AA 2D painted full-body character game sprite, crisp dark edge definition, rich painterly PBR surface highlights, centered full-body silhouette on a clean uniform neutral studio backdrop (#1B1E24) with zero floor shadow, zero scenery, zero UI text:",
+  "negativePrompt": "photorealistic photo, blurry, muddy colors, cropped limbs, multiple figures, busy background, floor shadow, text, watermark"
+}

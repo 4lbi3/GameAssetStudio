@@ -1,0 +1,20 @@
+{
+  "profileName": "sideview_2d_sprite",
+  "assetCategory": "character",
+  "anchor": "bottom-center",
+  "description": "True flat orthographic side-view playable 2D game sprite (platformer / side-scroller / 2D beat-em-up, neutral lighting, readable limbs, zero splash-art perspective).",
+  "mode": "concept",
+  "quant": "nvfp4",
+  "noLightning": true,
+  "easyCache": 0.15,
+  "steps": 20,
+  "cfg": 3.5,
+  "width": 768,
+  "height": 768,
+  "cutout": "birefnet",
+  "exportSize": 256,
+  "padMargin": 16,
+  "pixelArtGrid": 0,
+  "stylePrefix": "Strict flat 2D side-view orthogonal game character sprite in upright game-ready idle stance facing right, full body head-to-toe clearly grounded on a flat horizontal invisible baseline, sturdy readable game proportions designed for 128px-256px engine scaling and frame animation, rich pre-rendered PBR hand-crafted 2D game sprite shading with even neutral studio diffuse lighting (no dramatic cinematic dark shadows, no flowing giant cape filling the screen), cleanly centered and isolated on uniform solid #1B1E24 slate background, zero floor shadow, zero environment, zero text:",
+  "negativePrompt": "splash art, character portrait, bust, cropped feet, dramatic rim lighting, chiaroscuro, isometric, 3/4 angled camera, giant billowing cape covering silhouette, floor cast shadow, scenery, pedestal, UI border, text, watermark, blurry"
+}
