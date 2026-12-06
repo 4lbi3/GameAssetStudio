@@ -1667,7 +1667,7 @@ TOOLS: list[dict[str, Any]] = [
                 "pixel_art_grid": {"type": "integer"},
                 "palette_colors": {"type": "integer"},
                 "outline_px": {"type": "integer"},
-                "outline_mode": {"type": "string", "enum": ["outer", "inner", "both"]},
+                "outline_mode": {"type": "string", "enum": ["outer", "inner", "both", "rim_light", "auto_dark"]},
                 "outline_color": {"type": "string"},
                 "auto_center_trim": {"type": "boolean"},
                 "pad_margin": {"type": "integer"},
@@ -1676,6 +1676,10 @@ TOOLS: list[dict[str, Any]] = [
                 "erase_strokes": {"type": "array", "items": {"type": "object"}},
                 "pivot_x": {"type": "number"},
                 "pivot_y": {"type": "number"},
+                "protect_interior_ink": {"type": "boolean", "description": "Preserve dark interior linework pixels during alpha erosion/cleanup."},
+                "region_box": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4, "description": "Optional [x0, y0, x1, y1] pixel bounding box; pixels outside stay byte-identical."},
+                "include_image": {"type": "boolean", "default": False, "description": "Include full base64 preview images in response (default false for compact MCP commit receipts)."},
+                "operation_id": {"type": "string", "description": "Optional idempotency key so retrying a lost response does not re-apply the edit."},
             },
             "required": ["target_type", "source_id"],
             "additionalProperties": False,
@@ -2011,6 +2015,9 @@ TOOLS: list[dict[str, Any]] = [
                 "canvas_file_path": {"type": "string", "description": "Optional local PNG file path on host; MCP reads and base64-encodes it safely without LLM transcription errors."},
                 "ops": {"type": "object"},
                 "preview_only": {"type": "boolean", "default": False},
+                "region_box": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4, "description": "Optional [x0, y0, x1, y1] pixel bounding box; pixels outside stay byte-identical."},
+                "include_image": {"type": "boolean", "default": False, "description": "Include full base64 preview images in response (default false for compact MCP commit receipts)."},
+                "operation_id": {"type": "string", "description": "Optional idempotency key so retrying a lost response returns the committed receipt without duplicating work."},
             },
             "required": ["target_type", "source_id"],
             "additionalProperties": False,
@@ -3972,9 +3979,12 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "refine_asset":
         merged_ops = dict(args.get("ops")) if isinstance(args.get("ops"), dict) else {}
         for k, v in args.items():
-            if k not in ("target_type", "source_id", "item_id", "ops") and v is not None and k not in merged_ops:
+            if k not in ("target_type", "source_id", "item_id", "ops", "include_image", "operation_id") and v is not None and k not in merged_ops:
                 merged_ops[k] = v
-        return _http_json("/api/workbench/apply", method="POST", body={"target": _wb_target(), "ops": merged_ops})
+        req_body: dict[str, Any] = {"target": _wb_target(), "ops": merged_ops, "includeImage": bool(args.get("include_image", False))}
+        if args.get("operation_id"):
+            req_body["operationId"] = str(args["operation_id"]).strip()
+        return _http_json("/api/workbench/apply", method="POST", body=req_body)
 
     if name == "revert_asset_refinement":
         return _http_json("/api/workbench/revert", method="POST", body={"target": _wb_target()})
@@ -4381,6 +4391,11 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             payload["canvasPngB64"] = base64.b64encode(raw_bytes).decode("ascii")
         if args.get("ops") is not None:
             payload["ops"] = args["ops"]
+        if args.get("region_box") is not None:
+            payload["regionBox"] = args["region_box"]
+        payload["includeImage"] = bool(args.get("include_image", bool(args.get("preview_only", False))))
+        if args.get("operation_id"):
+            payload["operationId"] = str(args["operation_id"]).strip()
         return _http_json("/api/workbench/pixel_edit", method="POST", body=payload)
 
     if name == "ai_outpaint_preview":

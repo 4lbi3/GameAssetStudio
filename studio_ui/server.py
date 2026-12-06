@@ -2885,20 +2885,34 @@ def _populate_pack_items(
                         anim_json["fps"] = tl_norm["fps"]
                         anim_json["loop"] = tl_norm["loop"]
                         tl_fd = tl_norm.get("frame_durations") or {}
+                        tl_ticks_list = tl_norm.get("frame_durations_ticks")
                         eff_fps_tl = max(1.0, float(tl_norm["fps"]))
-                        eff_tr_tl = max(12, int(anim_json.get("tickRate") or 60))
+                        eff_tr_tl = max(12, int(tl_norm.get("tick_rate") or anim_json.get("tickRate") or 60))
+                        anim_json["tickRate"] = eff_tr_tl
                         updated_aj_frames = []
                         for f_i, fr in enumerate(anim_json.get("frames") or []):
                             fr_copy = dict(fr)
-                            tl_d = float(tl_fd.get(str(f_i), 1.0))
-                            cur_d = export_formats.resolve_godot_frame_duration(fr_copy, eff_fps_tl, eff_tr_tl)
-                            if abs(tl_d - cur_d) > 1e-2:
-                                fr_copy["duration"] = tl_d
-                                fr_copy.pop("durationTicks", None)
-                                fr_copy.pop("duration_ticks", None)
-                                ms_tl = max(16, int(round(tl_d * (1000.0 / eff_fps_tl))))
+                            if isinstance(tl_ticks_list, list) and f_i < len(tl_ticks_list):
+                                tk_val = max(1, int(tl_ticks_list[f_i]))
+                                fr_copy["durationTicks"] = tk_val
+                                fr_copy["duration"] = round((float(tk_val) * eff_fps_tl) / float(eff_tr_tl), 6)
+                                ms_tl = round(max(1.0, (float(tk_val) * 1000.0) / float(eff_tr_tl)), 3)
                                 fr_copy["durationMs"] = ms_tl
                                 fr_copy["duration_ms"] = ms_tl
+                            else:
+                                tl_d = float(tl_fd.get(str(f_i), 1.0))
+                                cur_d = export_formats.resolve_godot_frame_duration(fr_copy, eff_fps_tl, eff_tr_tl)
+                                if abs(tl_d - cur_d) > 1e-4:
+                                    fr_copy["duration"] = round(tl_d, 6)
+                                    raw_ticks_est = (tl_d * float(eff_tr_tl)) / eff_fps_tl
+                                    if abs(raw_ticks_est - round(raw_ticks_est)) < 1e-3 and round(raw_ticks_est) >= 1:
+                                        fr_copy["durationTicks"] = int(round(raw_ticks_est))
+                                    else:
+                                        fr_copy.pop("durationTicks", None)
+                                    fr_copy.pop("duration_ticks", None)
+                                    ms_tl = round(max(1.0, tl_d * (1000.0 / eff_fps_tl)), 3)
+                                    fr_copy["durationMs"] = ms_tl
+                                    fr_copy["duration_ms"] = ms_tl
                             updated_aj_frames.append(fr_copy)
                         if updated_aj_frames:
                             anim_json["frames"] = updated_aj_frames
@@ -2914,6 +2928,9 @@ def _populate_pack_items(
                     anim_json.setdefault("pivot_y", py)
                     anim_json.setdefault("pivotX", px)
                     anim_json.setdefault("pivotY", py)
+                anim_json_dst = anim_dir / f"{out_name}_animation.json"
+                anim_json_dst.write_text(json.dumps(anim_json, indent=2), encoding="utf-8")
+                copied_files["animation_json"] = f"animations/{out_name}_animation.json"
 
                 # Optional Slice 49 trimmed bin-packed atlas repacking (2x-4x VRAM reduction + Godot AtlasTexture.margin)
                 if trim_atlas:
@@ -8551,7 +8568,23 @@ def build_app(state: StudioState) -> web.Application:
     def _merge_workbench_ops(body: dict[str, Any]) -> dict[str, Any]:
         ops = dict(body.get("ops")) if isinstance(body.get("ops"), dict) else {}
         for k, v in body.items():
-            if k not in ("target", "target_type", "source_id", "item_id", "ops", "frameIndex", "frame_index") and k not in ops:
+            if (
+                k not in (
+                    "target",
+                    "target_type",
+                    "source_id",
+                    "item_id",
+                    "ops",
+                    "frameIndex",
+                    "frame_index",
+                    "includeImage",
+                    "include_image",
+                    "compact",
+                    "operationId",
+                    "operation_id",
+                )
+                and k not in ops
+            ):
                 ops[k] = v
         return ops
 
@@ -8574,6 +8607,13 @@ def build_app(state: StudioState) -> web.Application:
         body = await _read_json_dict(req)
         target = body.get("target") if isinstance(body.get("target"), dict) else body
         ops = _merge_workbench_ops(body)
+        compact = bool(body.get("compact", False))
+        inc_img = (
+            bool(body.get("includeImage") if "includeImage" in body else body.get("include_image"))
+            if ("includeImage" in body or "include_image" in body)
+            else (not compact)
+        )
+        op_id = str(body.get("operationId") or body.get("operation_id") or "").strip()
         def _do_apply() -> dict[str, Any]:
             with resource_locks.resource_lock(_workbench_lock_key(target)):
                 return refinement.apply_target(
@@ -8581,6 +8621,8 @@ def build_app(state: StudioState) -> web.Application:
                     target,
                     ops,
                     qa_runner=_workbench_qa_runner,
+                    include_images=inc_img,
+                    operation_id=op_id,
                 )
         try:
             res = await asyncio.to_thread(_do_apply)
@@ -8720,14 +8762,28 @@ def build_app(state: StudioState) -> web.Application:
         body = await _read_json_dict(req)
         target = body.get("target") if isinstance(body.get("target"), dict) else body
         preview_only = bool(body.get("previewOnly") if "previewOnly" in body else body.get("preview_only", False))
+        compact = bool(body.get("compact", False))
+        inc_img = (
+            bool(body.get("includeImage") if "includeImage" in body else body.get("include_image"))
+            if ("includeImage" in body or "include_image" in body)
+            else (not compact)
+        )
+        op_id = str(body.get("operationId") or body.get("operation_id") or "").strip()
+        clean_body = {
+            k: v
+            for k, v in body.items()
+            if k not in ("includeImage", "include_image", "compact", "operationId", "operation_id")
+        }
         def _do_pixel() -> dict[str, Any]:
             with resource_locks.resource_lock(_workbench_lock_key(target)):
                 return pixel_editor.apply_pixel_edit_to_target(
                     _workbench_roots(),
                     target,
-                    body,
+                    clean_body,
                     preview_only=preview_only,
                     qa_runner=_workbench_qa_runner,
+                    include_images=inc_img,
+                    operation_id=op_id,
                 )
         try:
             res = await asyncio.to_thread(_do_pixel)

@@ -1207,6 +1207,8 @@ def apply_pixel_edit_to_target(
     *,
     preview_only: bool = False,
     qa_runner: Any | None = None,
+    include_images: bool = True,
+    operation_id: str = "",
 ) -> dict[str, Any]:
     """Commit native canvas or declarative pixel/palette/curve edits onto any Refine target with Version History."""
     bad_keys = [k for k in _UNSUPPORTED_PIXEL_EDIT_KEYS if k in payload and payload.get(k) is not None]
@@ -1215,6 +1217,20 @@ def apply_pixel_edit_to_target(
             f"Unsupported pixel edit field(s) {', '.join(bad_keys)}; use 'canvas_png_b64', 'canvas_file_path', or 'ops'."
         )
     ctx = refinement._resolve_target_context(roots, target)
+    eff_op_id = str(
+        operation_id
+        or payload.get("operationId")
+        or payload.get("operation_id")
+        or ""
+    ).strip()
+    if not preview_only and eff_op_id:
+        replay = refinement._check_op_receipt(ctx["backup_dir"], eff_op_id)
+        if replay is not None:
+            return replay
+    raw_rbox = payload.get("regionBox") if "regionBox" in payload else payload.get("region_box")
+    if raw_rbox is None and isinstance(payload.get("ops"), dict):
+        raw_rbox = payload["ops"].get("regionBox") if "regionBox" in payload["ops"] else payload["ops"].get("region_box")
+    region_box = refinement._normalize_region_box(raw_rbox)
     ttype = ctx["target_type"]
     frame_idx = max(0, int(payload.get("frameIndex") if "frameIndex" in payload else payload.get("frame_index", 0)))
     apply_all_frames = bool(payload.get("applyAllFrames") if "applyAllFrames" in payload else payload.get("apply_all_frames", False))
@@ -1269,6 +1285,14 @@ def apply_pixel_edit_to_target(
             edited_im, labels = apply_pixel_ops_to_image(cur_im, ops)
             updated_frames = [edited_im if i == fidx else fr for i, fr in enumerate(frames_all)]
 
+    if region_box:
+        updated_frames = [
+            refinement._enforce_region_box(orig_fr, ed_fr, region_box)
+            for orig_fr, ed_fr in zip(frames_all, updated_frames)
+        ]
+        edited_im = updated_frames[fidx]
+
+    diff_metrics = refinement._compute_pixel_diff_metrics(cur_im, edited_im, region_box)
     pal_after = extract_palette(edited_im)
     if preview_only:
         return {
@@ -1337,7 +1361,10 @@ def apply_pixel_edit_to_target(
             updated_frames, fps=fps_val, loop=loop_val, cols_limit=cols_limit, gif_bg=gif_bg
         )
         _save_png_atomic(sheet, ctx["sheet_path"])
+        if ttype == "job_animation" and ctx.get("board_path"):
+            _save_png_atomic(refinement._build_frames_board(updated_frames), ctx["board_path"])
         frames_subdir = None
+        anim_stem = ""
         if ttype == "job_animation" and ctx["anim_json_path"].name.endswith("_animation.json"):
             anim_stem = ctx["anim_json_path"].name[:-len("_animation.json")]
             frames_subdir = ctx["root_dir"] / f"{anim_stem}_frames"
@@ -1349,10 +1376,13 @@ def apply_pixel_edit_to_target(
             tick_rate=int(seq_meta.get("tickRate") or 60),
             gif_frames=gif_frames if ttype == "job_animation" else None,
             frames_dir=frames_subdir,
+            updated_frames=updated_frames,
         )
         if frames_subdir is not None and frames_subdir.is_dir():
             for idx_u, uf in enumerate(updated_frames):
                 _save_png_atomic(uf, frames_subdir / f"frame_{idx_u:03d}.png")
+        if ttype == "job_animation" and anim_stem:
+            refinement._invalidate_stale_anim_review_media(ctx["root_dir"], anim_stem)
         gif_frames[0].save(
             ctx["gif_path"],
             save_all=True,
@@ -1430,11 +1460,16 @@ def apply_pixel_edit_to_target(
         details={"frame_index": fidx, "apply_all_frames": apply_all_frames, "labels": labels},
     )
 
-    inspected = refinement.inspect_target(roots, target, frame_index=fidx)
+    inspected = refinement.inspect_target(roots, target, frame_index=fidx, include_images=include_images)
     inspected["applied_pixel_edit"] = True
     inspected["approval_reset"] = True
     inspected["review_state"] = "pending"
     inspected["palette"] = pal_after
+    inspected["diff_metrics"] = diff_metrics
     if ttype in ("directional_direction", "directional_clip"):
         inspected["auto_mirrored_targets"] = mirrored_targets
+    if eff_op_id:
+        inspected["operation_id"] = eff_op_id
+        inspected["idempotent_replay"] = False
+        refinement._save_op_receipt(ctx["backup_dir"], eff_op_id, inspected)
     return inspected

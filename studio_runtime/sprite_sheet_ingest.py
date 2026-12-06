@@ -391,6 +391,43 @@ def _write_variable_preview_gif(
     tmp.replace(dst_path)
 
 
+def _render_labeled_frames_board(
+    frames: list[Image.Image],
+    board_path: Path,
+    *,
+    duration_ticks: list[int],
+    phases: list[str],
+    boundary_counts: list[int],
+) -> None:
+    count = len(frames)
+    cw, ch = frames[0].size
+    cols = max(1, min(count, 6 if count > 16 else 4))
+    rows = max(1, math.ceil(count / cols))
+    pad = 10
+    header_h = 28
+    tile_w = min(280, cw)
+    sc = tile_w / float(max(1, cw))
+    tile_h = max(32, int(round(ch * sc)))
+    board_w = cols * (tile_w + pad) + pad
+    board_h = rows * (tile_h + header_h + pad) + pad
+    board = Image.new("RGBA", (board_w, board_h), (24, 22, 32, 255))
+    draw = ImageDraw.Draw(board)
+    for i, fr in enumerate(frames):
+        r_idx, c_idx = divmod(i, cols)
+        tx = pad + c_idx * (tile_w + pad)
+        ty = pad + r_idx * (tile_h + header_h + pad)
+        draw.rectangle((tx, ty, tx + tile_w - 1, ty + tile_h - 1), fill=(36, 33, 46, 255), outline=(72, 66, 92, 255))
+        draw.line((tx, ty + tile_h - 4, tx + tile_w - 1, ty + tile_h - 4), fill=(95, 86, 118, 255), width=1)
+        thumb = fr.resize((tile_w, tile_h), Image.Resampling.BILINEAR) if (tile_w, tile_h) != (cw, ch) else fr
+        board.alpha_composite(thumb, (tx, ty))
+        ph = phases[i] if i < len(phases) else ""
+        tk = duration_ticks[i] if i < len(duration_ticks) else 1
+        bleed = boundary_counts[i] if i < len(boundary_counts) else 0
+        lbl = f"#{i + 1} · {tk}t" + (f" · {ph}" if ph else "") + (f" · B:{bleed}" if bleed else "")
+        draw.text((tx + 4, ty + tile_h + 6), lbl[:34], fill=(235, 228, 220, 255))
+    resource_locks.atomic_save_png(board, board_path)
+
+
 def _pack_uniform_sheet_and_board(
     frames: list[Image.Image],
     sheet_path: Path,
@@ -417,31 +454,13 @@ def _pack_uniform_sheet_and_board(
     resource_locks.atomic_save_png(sheet, sheet_path)
 
     _write_variable_preview_gif(frames, durations_ms, gif_path, loop=loop)
-
-    # Labeled frames board
-    pad = 10
-    header_h = 28
-    tile_w = min(280, cw)
-    sc = tile_w / float(max(1, cw))
-    tile_h = max(32, int(round(ch * sc)))
-    board_w = cols * (tile_w + pad) + pad
-    board_h = rows * (tile_h + header_h + pad) + pad
-    board = Image.new("RGBA", (board_w, board_h), (24, 22, 32, 255))
-    draw = ImageDraw.Draw(board)
-    for i, fr in enumerate(frames):
-        r_idx, c_idx = divmod(i, cols)
-        tx = pad + c_idx * (tile_w + pad)
-        ty = pad + r_idx * (tile_h + header_h + pad)
-        draw.rectangle((tx, ty, tx + tile_w - 1, ty + tile_h - 1), fill=(36, 33, 46, 255), outline=(72, 66, 92, 255))
-        draw.line((tx, ty + tile_h - 4, tx + tile_w - 1, ty + tile_h - 4), fill=(95, 86, 118, 255), width=1)
-        thumb = fr.resize((tile_w, tile_h), Image.Resampling.BILINEAR) if (tile_w, tile_h) != (cw, ch) else fr
-        board.alpha_composite(thumb, (tx, ty))
-        ph = phases[i] if i < len(phases) else ""
-        tk = duration_ticks[i] if i < len(duration_ticks) else 1
-        bleed = boundary_counts[i] if i < len(boundary_counts) else 0
-        lbl = f"#{i + 1} · {tk}t" + (f" · {ph}" if ph else "") + (f" · B:{bleed}" if bleed else "")
-        draw.text((tx + 4, ty + tile_h + 6), lbl[:34], fill=(235, 228, 220, 255))
-    resource_locks.atomic_save_png(board, board_path)
+    _render_labeled_frames_board(
+        frames,
+        board_path,
+        duration_ticks=duration_ticks,
+        phases=phases,
+        boundary_counts=boundary_counts,
+    )
     return cols, rows, cw, ch
 
 
@@ -716,10 +735,13 @@ def ingest_sprite_sheet_animation(
     if frame_durations_ticks is not None:
         if len(frame_durations_ticks) != n_frames:
             raise ValueError(f"frame_durations_ticks length ({len(frame_durations_ticks)}) must equal frame_count ({n_frames})")
-        dur_ticks = [max(1, min(600, int(t))) for t in frame_durations_ticks]
+        for ti, tv in enumerate(frame_durations_ticks):
+            if int(tv) < 1 or int(tv) > 216000:
+                raise ValueError(f"Unsupported frame_durations_ticks[{ti}]={tv}; must be >= 1")
+        dur_ticks = [int(t) for t in frame_durations_ticks]
     else:
         dur_ticks = [base_ticks] * n_frames
-    durations_ms = [max(16, int(round(tk * 1000.0 / eff_tick_rate))) for tk in dur_ticks]
+    durations_ms = [max(1, int(round(tk * 1000.0 / eff_tick_rate))) for tk in dur_ticks]
 
     if phases is not None:
         eff_phases = [str(phases[i] if i < len(phases) else "") for i in range(n_frames)]
@@ -729,6 +751,7 @@ def ingest_sprite_sheet_animation(
     frames_dir = job_dir / f"{clean_name}_frames"
     frames_dir.mkdir(parents=True, exist_ok=True)
     registered_frames: list[Image.Image] = []
+    registered_offsets: list[list[int]] = []
     boundary_counts: list[int] = []
     frame_files: list[str] = []
 
@@ -761,6 +784,7 @@ def ingest_sprite_sheet_animation(
         )
         boundary_counts.append(edge_px)
         registered_frames.append(canvas)
+        registered_offsets.append([int(ox), int(oy)])
         f_rel = f"{clean_name}_frames/frame_{i:03d}.png"
         resource_locks.atomic_save_png(canvas, job_dir / f_rel)
         frame_files.append(f_rel)
@@ -804,7 +828,13 @@ def ingest_sprite_sheet_animation(
             "w": cw,
             "h": ch,
             "sourceRect": sliced[i]["rect"],
-            "alphaBbox": sliced[i]["alpha_bbox"],
+            "sourceAlphaBbox": sliced[i]["alpha_bbox"],
+            "alphaBbox": refinement._compute_alpha_bbox(registered_frames[i]),
+            "sha256": refinement._hash_rgba_image(registered_frames[i]),
+            "transform": {
+                "cellOffset": registered_offsets[i],
+                "cellSize": [cw, ch],
+            },
             "anchor": [round(anchor_target_x, 2), round(anchor_target_y, 2)],
             "durationTicks": dur_ticks[i],
             "durationMs": durations_ms[i],
@@ -882,18 +912,22 @@ def ingest_sprite_sheet_animation(
     timeline_seeded = False
     if frame_durations_ticks is not None or boxes:
         raw_durs = {
-            str(i): round(max(0.05, min(16.0, float(tk) * float(eff_fps) / float(eff_tick_rate))), 4)
+            str(i): round(max(0.01, float(tk) * float(eff_fps) / float(eff_tick_rate)), 6)
             for i, tk in enumerate(dur_ticks)
-            if abs((float(tk) * float(eff_fps) / float(eff_tick_rate)) - 1.0) > 1e-3
+            if abs((float(tk) * float(eff_fps) / float(eff_tick_rate)) - 1.0) > 1e-6
         }
+        tl_seed_payload: dict[str, Any] = {
+            "fps": eff_fps,
+            "loop": bool(loop),
+            "frame_durations": raw_durs,
+            "tick_rate": int(eff_tick_rate),
+            "boxes": list(boxes or []),
+            "audio_cues": [],
+        }
+        if frame_durations_ticks is not None:
+            tl_seed_payload["frame_durations_ticks"] = list(dur_ticks)
         norm_tl = animation_timeline.normalize_timeline(
-            {
-                "fps": eff_fps,
-                "loop": bool(loop),
-                "frame_durations": raw_durs,
-                "boxes": list(boxes or []),
-                "audio_cues": [],
-            },
+            tl_seed_payload,
             frame_count=n_frames,
         )
         tl_path = (job_dir / f"{clean_name}_timeline.json").resolve()
@@ -1230,30 +1264,21 @@ def render_animation_review(
     if total_ticks > 1800:
         raise ValueError(f"Review duration {total_ticks} ticks exceeds 1800-tick (30s @ 60Hz) limit")
 
-    # 1. Contact sheet (single-clip board or multi-layer key tick composite grid)
+    # 1. Contact sheet (always rendered freshly from current primary_frames so frame edits are never masked by stale boards)
     contact_file = f"{prefix}_review_contact.png"
     contact_path = primary_jdir / contact_file
     if len(resolved_layers) == 1:
-        board_existing = primary_jdir / f"{safe_anim}_frames_board.png"
-        if board_existing.is_file():
-            shutil.copy2(board_existing, contact_path)
-        else:
-            p_metas = primary_aj.get("frames") or []
-            durs_ms = [max(16, int((p_metas[i] if i < len(p_metas) else {}).get("durationMs") or 83)) for i in range(len(primary_frames))]
-            durs_tk = [max(1, int((p_metas[i] if i < len(p_metas) else {}).get("durationTicks") or 5)) for i in range(len(primary_frames))]
-            ph_list = [str((p_metas[i] if i < len(p_metas) else {}).get("phase") or "") for i in range(len(primary_frames))]
-            bd_list = [int((p_metas[i] if i < len(p_metas) else {}).get("boundaryOpaquePixels") or 0) for i in range(len(primary_frames))]
-            _pack_uniform_sheet_and_board(
-                primary_frames,
-                primary_jdir / f"{safe_anim}_sheet.png",
-                contact_path,
-                primary_jdir / f"{safe_anim}_preview.gif",
-                durations_ms=durs_ms,
-                duration_ticks=durs_tk,
-                phases=ph_list,
-                boundary_counts=bd_list,
-                loop=bool(primary_aj.get("loop", True)),
-            )
+        p_metas = primary_aj.get("frames") or []
+        durs_tk = [max(1, int((p_metas[i] if i < len(p_metas) else {}).get("durationTicks") or 5)) for i in range(len(primary_frames))]
+        ph_list = [str((p_metas[i] if i < len(p_metas) else {}).get("phase") or "") for i in range(len(primary_frames))]
+        bd_list = [int((p_metas[i] if i < len(p_metas) else {}).get("boundaryOpaquePixels") or 0) for i in range(len(primary_frames))]
+        _render_labeled_frames_board(
+            primary_frames,
+            contact_path,
+            duration_ticks=durs_tk,
+            phases=ph_list,
+            boundary_counts=bd_list,
+        )
     else:
         n_tiles = min(12, max(6, len(primary_frames)))
         sample_ticks = sorted({min(total_ticks - 1, int(round(i * (total_ticks - 1) / max(1, n_tiles - 1)))) for i in range(n_tiles)})
@@ -1394,12 +1419,17 @@ def render_animation_review(
             video_sha256 = hashlib.sha256(out_gif.read_bytes()).hexdigest()
 
     contact_sha = hashlib.sha256(contact_path.read_bytes()).hexdigest()
+    sheet_src_p = primary_jdir / f"{safe_anim}_sheet.png"
+    source_sheet_sha = hashlib.sha256(sheet_src_p.read_bytes()).hexdigest() if sheet_src_p.is_file() else None
+    frame_shas = [refinement._hash_rgba_image(fr) for fr in primary_frames]
     manifest = {
         "job_id": job_id,
         "anim_name": safe_anim,
         "prefix": prefix,
         "total_ticks": total_ticks,
         "layer_count": len(resolved_layers),
+        "source_sheet_sha256": source_sheet_sha,
+        "frame_sha256s": frame_shas,
         "contact_file": contact_file,
         "contact_sha256": contact_sha,
         "face_strip_file": face_file,
@@ -1591,6 +1621,8 @@ def upscale_animation_frames(
             fm["h"] = new_ch
             fm["frameFile"] = frame_files[i]
             fm["boundaryOpaquePixels"] = boundary_counts[i]
+            fm["alphaBbox"] = refinement._compute_alpha_bbox(upscaled_frames[i])
+            fm["sha256"] = refinement._hash_rgba_image(upscaled_frames[i])
             if isinstance(fm.get("anchor"), (list, tuple)) and len(fm["anchor"]) >= 2:
                 fm["anchor"] = [
                     round(letterbox_ox + float(fm["anchor"][0]) * eff_scale_x, 2),
@@ -1627,6 +1659,7 @@ def upscale_animation_frames(
 
         anim_json_path = jdir / f"{safe_anim}_animation.json"
         resource_locks.atomic_write_json(anim_json_path, new_aj)
+        refinement._invalidate_stale_anim_review_media(jdir, safe_anim)
 
         # Remap _anim_meta.json cell dimensions and _timeline.json boxes if present
         anim_meta_p = jdir / f"{safe_anim}_anim_meta.json"

@@ -61,7 +61,15 @@ def resolve_timeline_path(roots: dict[str, Path], target: dict[str, Any]) -> tup
     return sidecar, ctx
 
 
-def normalize_timeline(raw: dict[str, Any] | None, *, frame_count: int | None = None) -> dict[str, Any]:
+MAX_DURATION_MULTIPLIER = 3600.0
+
+
+def normalize_timeline(
+    raw: dict[str, Any] | None,
+    *,
+    frame_count: int | None = None,
+    strict: bool = False,
+) -> dict[str, Any]:
     data = dict(raw or {})
     fps_raw = data.get("fps")
     fps = round(max(4.0, min(60.0, float(fps_raw if fps_raw is not None else 12.0))), 2)
@@ -75,12 +83,46 @@ def normalize_timeline(raw: dict[str, Any] | None, *, frame_count: int | None = 
             try:
                 idx = int(k)
                 mult = float(v)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError) as exc:
+                if strict:
+                    raise ValueError(f"Invalid frame_durations entry {k!r}={v!r}") from exc
                 continue
-            if max_frame is not None and idx >= max_frame:
+            if idx < 0 or (max_frame is not None and idx >= max_frame):
+                if strict and idx < 0:
+                    raise ValueError(f"Negative frame index {idx} in frame_durations")
                 continue
-            if idx >= 0 and 0.05 <= mult <= 16.0 and abs(mult - 1.0) > 1e-3:
-                frame_durations[str(idx)] = round(mult, 4)
+            if mult < 0.01 or mult > MAX_DURATION_MULTIPLIER or not (mult == mult):
+                if strict:
+                    raise ValueError(
+                        f"Unsupported frame_durations[{idx}]={mult}; must be between 0.01 and {MAX_DURATION_MULTIPLIER}"
+                    )
+                continue
+            if abs(mult - 1.0) > 1e-6:
+                frame_durations[str(idx)] = round(mult, 6)
+
+    raw_ticks = data.get("frame_durations_ticks") if "frame_durations_ticks" in data else data.get("frameDurationsTicks")
+    tick_rate_raw = data.get("tick_rate") if "tick_rate" in data else data.get("tickRate")
+    tick_rate = max(12, min(240, int(tick_rate_raw))) if tick_rate_raw is not None else None
+    frame_durations_ticks: list[int] | None = None
+    if isinstance(raw_ticks, list) and raw_ticks:
+        parsed_ticks: list[int] = []
+        for ti, tv in enumerate(raw_ticks):
+            t_int = int(tv)
+            if t_int < 1 or t_int > 216000:
+                if strict:
+                    raise ValueError(f"Unsupported frame_durations_ticks[{ti}]={t_int}; must be >= 1")
+                t_int = max(1, min(216000, t_int))
+            parsed_ticks.append(t_int)
+        if max_frame is not None:
+            parsed_ticks = parsed_ticks[:max_frame]
+        frame_durations_ticks = parsed_ticks
+        eff_tr = float(tick_rate or 60)
+        for ti, t_int in enumerate(frame_durations_ticks):
+            mult_t = round((float(t_int) * float(fps)) / eff_tr, 6)
+            if abs(mult_t - 1.0) > 1e-6:
+                frame_durations[str(ti)] = mult_t
+            else:
+                frame_durations.pop(str(ti), None)
 
     raw_cues = data.get("audio_cues") if "audio_cues" in data else data.get("audioCues")
     audio_cues: list[dict[str, Any]] = []
@@ -151,7 +193,7 @@ def normalize_timeline(raw: dict[str, Any] | None, *, frame_count: int | None = 
 
     audio_cues.sort(key=lambda x: (x["frame_index"], x["cue_id"]))
     boxes.sort(key=lambda x: (x["frame_index"], x["kind"], x["box_id"]))
-    return {
+    out_doc: dict[str, Any] = {
         "schema_version": 1,
         "fps": fps,
         "loop": loop,
@@ -160,6 +202,11 @@ def normalize_timeline(raw: dict[str, Any] | None, *, frame_count: int | None = 
         "boxes": boxes,
         "updated_at": str(data.get("updated_at") or _now_iso()),
     }
+    if frame_durations_ticks is not None:
+        out_doc["frame_durations_ticks"] = frame_durations_ticks
+    if tick_rate is not None:
+        out_doc["tick_rate"] = tick_rate
+    return out_doc
 
 
 def _resolve_target_frame_count(ctx: dict[str, Any]) -> int | None:
@@ -218,6 +265,8 @@ def save_timeline(roots: dict[str, Path], target: dict[str, Any], payload: dict[
     else:
         existing = get_timeline(roots, target)
     incoming = dict(payload or {})
+    has_explicit_durs = "frame_durations" in incoming or "frameDurations" in incoming
+    has_explicit_ticks = "frame_durations_ticks" in incoming or "frameDurationsTicks" in incoming
     merged: dict[str, Any] = {
         "fps": incoming.get("fps") if "fps" in incoming else existing.get("fps", 12.0),
         "loop": incoming.get("loop") if "loop" in incoming else existing.get("loop", True),
@@ -233,7 +282,21 @@ def save_timeline(roots: dict[str, Path], target: dict[str, Any], payload: dict[
         ),
         "boxes": incoming.get("boxes") if "boxes" in incoming else existing.get("boxes", []),
     }
-    clean = normalize_timeline(merged, frame_count=fc)
+    if has_explicit_ticks:
+        merged["frame_durations_ticks"] = (
+            incoming.get("frame_durations_ticks")
+            if "frame_durations_ticks" in incoming
+            else incoming.get("frameDurationsTicks")
+        )
+    elif not has_explicit_durs and existing.get("frame_durations_ticks"):
+        merged["frame_durations_ticks"] = existing.get("frame_durations_ticks")
+    if "tick_rate" in incoming or "tickRate" in incoming or existing.get("tick_rate"):
+        merged["tick_rate"] = (
+            incoming.get("tick_rate")
+            if "tick_rate" in incoming
+            else (incoming.get("tickRate") if "tickRate" in incoming else existing.get("tick_rate"))
+        )
+    clean = normalize_timeline(merged, frame_count=fc, strict=True)
     clean["updated_at"] = _now_iso()
     clean["target"] = {
         "target_type": ctx["target_type"],

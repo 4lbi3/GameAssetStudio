@@ -13,6 +13,19 @@ import zipfile
 
 from PIL import Image
 
+try:
+    from studio_runtime import export_formats
+except ImportError:
+    import export_formats  # type: ignore[no-redef]
+
+_GODOT_ANIM_BLOCK_RE = re.compile(
+    r'\{\s*"frames"\s*:\s*\[(.*?)\]\s*,\s*"loop"\s*:\s*(true|false)\s*,\s*"name"\s*:\s*&"([^"]+)"\s*,\s*"speed"\s*:\s*(-?\d+(?:\.\d+)?)\s*\}',
+    re.DOTALL,
+)
+_GODOT_FRAME_ENTRY_RE = re.compile(
+    r'"duration"\s*:\s*(-?\d+(?:\.\d+)?)\s*,\s*"texture"\s*:\s*SubResource\("([^"]+)"\)'
+)
+
 _EXT_RES_DEF_RE = re.compile(r'\[ext_resource\b[^\]]*?\bpath="([^"]+)"[^\]]*?\bid="([^"]+)"')
 _SUB_RES_DEF_RE = re.compile(r'\[sub_resource\b[^\]]*?\bid="([^"]+)"')
 _EXT_RES_USE_RE = re.compile(r'ExtResource\("([^"]+)"\)')
@@ -93,6 +106,7 @@ def validate_export_pack(zip_path: Path) -> dict[str, Any]:
 
         # 1. Validate all JSON files
         manifests: list[dict[str, Any]] = []
+        anim_jsons_by_zip_path: dict[str, dict[str, Any]] = {}
         for fname in names_list:
             if not fname.endswith(".json"):
                 continue
@@ -103,6 +117,8 @@ def validate_export_pack(zip_path: Path) -> dict[str, Any]:
                     manifests.append(doc)
                     if doc.get("target_engine"):
                         detected.add(str(doc["target_engine"]))
+                elif isinstance(doc, dict) and fname.endswith("_animation.json") and isinstance(doc.get("frames"), list):
+                    anim_jsons_by_zip_path[fname] = doc
             except Exception as exc:
                 errors.append(f"Invalid JSON `{fname}`: {exc}")
 
@@ -246,9 +262,13 @@ def validate_export_pack(zip_path: Path) -> dict[str, Any]:
             blocks = re.split(r"(?=\[(?:sub_resource|node|ext_resource|gd_scene|gd_resource)\b)", txt)
             declared_nodes: set[str] = set()
             root_declared = False
+            atlas_ext_by_sub_id: dict[str, str] = {}
             for blk in blocks:
                 if 'type="AtlasTexture"' in blk:
+                    sm_id = _SUB_RES_DEF_RE.search(blk)
                     am = _GODOT_ATLAS_REF_RE.search(blk)
+                    if sm_id and am:
+                        atlas_ext_by_sub_id[sm_id.group(1)] = am.group(1)
                     rm = _GODOT_RECT2_RE.search(blk)
                     if am and rm:
                         res_p = ext_path_by_id.get(am.group(1), "")
@@ -321,6 +341,58 @@ def validate_export_pack(zip_path: Path) -> dict[str, Any]:
                                         f"{fname}: child node `{nname}` references undeclared or out-of-order parent `{par}`"
                                     )
                                 declared_nodes.add(f"{par}/{nname}")
+
+            # Verify SpriteFrames playback schedule (frame durations & cumulative seconds) against source *_animation.json
+            if fname.endswith(".tres") and 'type="SpriteFrames"' in txt and anim_jsons_by_zip_path:
+                for ab_m in _GODOT_ANIM_BLOCK_RE.finditer(txt):
+                    frames_body, _loop_b, anim_clip_name, speed_str = ab_m.groups()
+                    tres_speed = float(speed_str)
+                    if tres_speed <= 0:
+                        errors.append(f"{fname}: SpriteFrames clip `{anim_clip_name}` has non-positive speed {tres_speed}")
+                        continue
+                    fe_list = _GODOT_FRAME_ENTRY_RE.findall(frames_body)
+                    if not fe_list:
+                        continue
+                    first_sub = fe_list[0][1]
+                    ext_id = atlas_ext_by_sub_id.get(first_sub, "")
+                    sheet_res_p = ext_path_by_id.get(ext_id, "")
+                    sheet_zip = _resolve_res_zip_target(sheet_res_p) if sheet_res_p else None
+                    src_anim_doc: dict[str, Any] | None = None
+                    if sheet_zip and sheet_zip.endswith("_sheet.png"):
+                        cand_aj = sheet_zip[:-len("_sheet.png")] + "_animation.json"
+                        src_anim_doc = anim_jsons_by_zip_path.get(cand_aj)
+                    if src_anim_doc is None:
+                        continue
+                    src_frames = src_anim_doc.get("frames") or []
+                    if len(fe_list) != len(src_frames):
+                        errors.append(
+                            f"{fname}: SpriteFrames clip `{anim_clip_name}` frame count ({len(fe_list)}) != source animation ({len(src_frames)})"
+                        )
+                        continue
+                    src_fps = max(1.0, float(src_anim_doc.get("fps") or tres_speed))
+                    src_tr = max(12, int(src_anim_doc.get("tickRate") or 60))
+                    exp_total_s = 0.0
+                    src_total_s = 0.0
+                    schedule_ok = True
+                    for f_idx, ((dur_s_raw, _sub_ref), src_fr) in enumerate(zip(fe_list, src_frames)):
+                        tres_dur_w = float(dur_s_raw)
+                        if tres_dur_w <= 0:
+                            errors.append(f"{fname}: SpriteFrames clip `{anim_clip_name}` frame {f_idx} has invalid duration {tres_dur_w}")
+                            schedule_ok = False
+                            break
+                        exp_fr_s = tres_dur_w / tres_speed
+                        src_fr_s = export_formats.resolve_frame_duration_ms(src_fr, src_fps, src_tr) / 1000.0
+                        exp_total_s += exp_fr_s
+                        src_total_s += src_fr_s
+                        if abs(exp_fr_s - src_fr_s) > 0.002 or abs(exp_total_s - src_total_s) > 0.005:
+                            errors.append(
+                                f"{fname}: SpriteFrames clip `{anim_clip_name}` frame {f_idx} playback schedule mismatch "
+                                f"(exported {exp_fr_s:.6f}s / cum {exp_total_s:.6f}s vs source {src_fr_s:.6f}s / cum {src_total_s:.6f}s)"
+                            )
+                            schedule_ok = False
+                            break
+                    if schedule_ok:
+                        checks_passed += 1
 
         # 3. Validate Unity 2D (.png.meta, .shader.meta, .mat, .anim, .cs)
         meta_guids: set[str] = set()

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import io
 import json
 import math
@@ -37,6 +38,8 @@ VALID_TARGET_TYPES = {
     "directional_clip",
 }
 ALLOWED_PIXEL_GRIDS = (0, 32, 48, 64, 96, 128)
+ALLOWED_OUTLINE_MODES = ("outer", "inner", "both", "rim_light", "auto_dark")
+ALPHA_BBOX_THRESHOLD = 8
 STILL_CUTOUT_RE = re.compile(r"^(.+?)_(concept|style|variant|fast|import)_(nvfp4|q4|q6|src|auto)_s(-?\d+)_(rgba|pixel\d+)_(\d+)\.png$")
 STILL_RAW_RE = re.compile(r"^(.+?)_(concept|style|variant|fast|import)_(nvfp4|q4|q6|src|auto)_s(-?\d+)\.png$")
 
@@ -55,6 +58,168 @@ def _save_png_atomic(im: Image.Image, path: Path) -> None:
     from studio_runtime import resource_locks  # noqa: PLC0415
 
     resource_locks.atomic_save_png(im, path)
+
+
+def _compute_alpha_bbox(im: Image.Image, threshold: int = ALPHA_BBOX_THRESHOLD) -> list[int]:
+    """Compute tight [x0, y0, x1, y1] foreground bounds at `alpha > threshold` matching the saved PNG."""
+    arr = np.asarray(im.convert("RGBA"), dtype=np.uint8)
+    ys, xs = np.where(arr[:, :, 3] > int(threshold))
+    if len(xs) == 0:
+        return [0, 0, 0, 0]
+    return [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]
+
+
+def _hash_rgba_image(im: Image.Image) -> str:
+    rgba = im.convert("RGBA")
+    h = hashlib.sha256()
+    h.update(f"{rgba.width}x{rgba.height}:".encode("ascii"))
+    h.update(rgba.tobytes())
+    return h.hexdigest()
+
+
+def _normalize_region_box(raw_box: Any) -> list[int] | None:
+    if raw_box is None:
+        return None
+    if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
+        raise ValueError("region_box must be a 4-integer [x0, y0, x1, y1] pixel rectangle")
+    x0, y0, x1, y1 = (int(v) for v in raw_box)
+    if x1 <= x0 or y1 <= y0 or x0 < 0 or y0 < 0:
+        raise ValueError(f"Invalid region_box {raw_box!r}; require 0 <= x0 < x1 and 0 <= y0 < y1")
+    return [x0, y0, x1, y1]
+
+
+def _enforce_region_box(orig_im: Image.Image, edited_im: Image.Image, region_box: list[int] | None) -> Image.Image:
+    if not region_box:
+        return edited_im
+    orig_rgba = orig_im.convert("RGBA")
+    ed_rgba = edited_im.convert("RGBA")
+    if orig_rgba.size != ed_rgba.size:
+        return ed_rgba
+    w, h = orig_rgba.size
+    x0 = max(0, min(w, int(region_box[0])))
+    y0 = max(0, min(h, int(region_box[1])))
+    x1 = max(x0, min(w, int(region_box[2])))
+    y1 = max(y0, min(h, int(region_box[3])))
+    base = np.asarray(orig_rgba, dtype=np.uint8).copy()
+    patch = np.asarray(ed_rgba, dtype=np.uint8)
+    base[y0:y1, x0:x1] = patch[y0:y1, x0:x1]
+    return Image.fromarray(base, "RGBA")
+
+
+def _compute_pixel_diff_metrics(
+    orig_im: Image.Image,
+    edited_im: Image.Image,
+    region_box: list[int] | None = None,
+) -> dict[str, Any]:
+    o_arr = np.asarray(orig_im.convert("RGBA"), dtype=np.uint8)
+    e_arr = np.asarray(edited_im.convert("RGBA"), dtype=np.uint8)
+    if o_arr.shape != e_arr.shape:
+        return {
+            "changed_pixels": int(e_arr.shape[0] * e_arr.shape[1]),
+            "alpha_loss_pixels": 0,
+            "alpha_gain_pixels": 0,
+            "unselected_pixels_modified": 0,
+            "current_sha256": _hash_rgba_image(edited_im),
+        }
+    diff_mask = np.any(o_arr != e_arr, axis=2)
+    o_fg = o_arr[:, :, 3] > ALPHA_BBOX_THRESHOLD
+    e_fg = e_arr[:, :, 3] > ALPHA_BBOX_THRESHOLD
+    unselected_mod = 0
+    if region_box and len(region_box) == 4:
+        h, w = diff_mask.shape
+        x0, y0 = max(0, min(w, int(region_box[0]))), max(0, min(h, int(region_box[1])))
+        x1, y1 = max(x0, min(w, int(region_box[2]))), max(y0, min(h, int(region_box[3])))
+        outside = np.ones_like(diff_mask, dtype=bool)
+        outside[y0:y1, x0:x1] = False
+        unselected_mod = int((diff_mask & outside).sum())
+    return {
+        "changed_pixels": int(diff_mask.sum()),
+        "alpha_loss_pixels": int((o_fg & (~e_fg)).sum()),
+        "alpha_gain_pixels": int(((~o_fg) & e_fg).sum()),
+        "unselected_pixels_modified": unselected_mod,
+        "current_sha256": _hash_rgba_image(edited_im),
+    }
+
+
+def _invalidate_stale_anim_review_media(jdir: Path, anim_stem: str) -> list[str]:
+    """Delete derived review contact sheets, face strips, and review videos/GIFs when frames mutate."""
+    removed: list[str] = []
+    if not jdir.is_dir() or not anim_stem:
+        return removed
+    patterns = (
+        f"{anim_stem}_review_contact.png",
+        f"{anim_stem}*_review_contact.png",
+        f"{anim_stem}_review_faces.png",
+        f"{anim_stem}*_review_faces.png",
+        f"{anim_stem}_review.mp4",
+        f"{anim_stem}*_review.mp4",
+        f"{anim_stem}_review.gif",
+        f"{anim_stem}*_review.gif",
+    )
+    seen: set[Path] = set()
+    for pat in patterns:
+        for p in jdir.glob(pat):
+            if p in seen or not p.is_file():
+                continue
+            seen.add(p)
+            try:
+                p.unlink()
+                removed.append(p.name)
+            except OSError:
+                pass
+    return sorted(removed)
+
+
+def _check_op_receipt(backup_dir: Path, op_id: str) -> dict[str, Any] | None:
+    clean_id = str(op_id or "").strip()
+    if not clean_id:
+        return None
+    p = backup_dir / "_op_receipts.json"
+    if not p.is_file():
+        return None
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        rec = (doc.get("receipts") or {}).get(clean_id)
+        if isinstance(rec, dict):
+            replay = copy.deepcopy(rec)
+            replay["idempotent_replay"] = True
+            replay["operation_id"] = clean_id
+            return replay
+    except Exception:
+        pass
+    return None
+
+
+def _save_op_receipt(backup_dir: Path, op_id: str, receipt: dict[str, Any]) -> None:
+    clean_id = str(op_id or "").strip()
+    if not clean_id:
+        return
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    p = backup_dir / "_op_receipts.json"
+    doc: dict[str, Any] = {"order": [], "receipts": {}}
+    if p.is_file():
+        try:
+            loaded = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                doc["order"] = list(loaded.get("order") or [])
+                doc["receipts"] = dict(loaded.get("receipts") or {})
+        except Exception:
+            pass
+    compact = {
+        k: v
+        for k, v in receipt.items()
+        if k not in ("original_png_b64", "current_png_b64", "frame_thumbs_b64", "preview_png_b64")
+    }
+    compact["operation_id"] = clean_id
+    compact["idempotent_replay"] = False
+    order = [x for x in doc["order"] if x != clean_id]
+    order.append(clean_id)
+    while len(order) > 64:
+        ev = order.pop(0)
+        doc["receipts"].pop(ev, None)
+    doc["order"] = order
+    doc["receipts"][clean_id] = compact
+    _write_json_atomic(p, doc)
 
 
 def _validate_id(raw: Any, field: str) -> str:
@@ -120,6 +285,8 @@ def default_ops() -> dict[str, Any]:
         "drop_frames": [],
         "fps": None,
         "loop": None,
+        "protect_interior_ink": False,
+        "region_box": None,
     }
 
 
@@ -195,8 +362,24 @@ def normalize_refinement_ops(raw: dict[str, Any] | None) -> dict[str, Any]:
     d["palette_colors"] = 0 if pcols <= 0 else max(4, min(64, pcols))
 
     d["outline_px"] = _i("outlinePx", "outline_px", 0, 4, 0)
-    omode = str(raw.get("outlineMode") if "outlineMode" in raw else raw.get("outline_mode", "outer") or "outer").strip().lower()
-    d["outline_mode"] = omode if omode in ("outer", "rim_light", "auto_dark") else "outer"
+    has_omode = "outlineMode" in raw or "outline_mode" in raw
+    raw_omode = raw.get("outlineMode") if "outlineMode" in raw else raw.get("outline_mode")
+    if has_omode and raw_omode is not None and str(raw_omode).strip() != "":
+        omode = str(raw_omode).strip().lower()
+        if omode not in ALLOWED_OUTLINE_MODES:
+            raise ValueError(
+                f"Unsupported outline_mode {raw_omode!r}; allowed: {', '.join(ALLOWED_OUTLINE_MODES)}"
+            )
+        d["outline_mode"] = omode
+    else:
+        d["outline_mode"] = "outer"
+    d["protect_interior_ink"] = bool(
+        raw.get("protectInteriorInk")
+        if "protectInteriorInk" in raw
+        else raw.get("protect_interior_ink", False)
+    )
+    raw_rbox = raw.get("regionBox") if "regionBox" in raw else raw.get("region_box")
+    d["region_box"] = _normalize_region_box(raw_rbox)
     ocol = str(raw.get("outlineColor") if "outlineColor" in raw else raw.get("outline_color", "#141820") or "#141820").strip()
     if re.match(r"^#[0-9A-Fa-f]{6}$", ocol):
         d["outline_color"] = ocol.upper()
@@ -429,8 +612,19 @@ def _apply_outline_rgba(arr: np.ndarray, outline_px: int, mode: str, hex_color: 
         out[up_edge, :3] = np.clip(blend, 0, 255).astype(np.uint8)
         return out
 
-    # Default "outer"
+    # "outer", "inner", or "both"
     r_col, g_col, b_col = _hex_to_rgb(hex_color)
+    if mode in ("inner", "both"):
+        fg = alpha > ALPHA_BBOX_THRESHOLD
+        eroded_im = a_bin.filter(ImageFilter.MinFilter(ksize))
+        eroded = np.asarray(eroded_im, dtype=np.uint8) > 128
+        inner_ring = fg & (~eroded)
+        out[inner_ring, 0] = r_col
+        out[inner_ring, 1] = g_col
+        out[inner_ring, 2] = b_col
+        if mode == "inner":
+            return out
+
     out[ring, 0] = r_col
     out[ring, 1] = g_col
     out[ring, 2] = b_col
@@ -465,7 +659,18 @@ def apply_image_refinements(
 ) -> Image.Image:
     """Apply deterministic non-destructive RGBA cleanup, color grading, and pixel snapping."""
     rgba = im.convert("RGBA")
-    arr = np.asarray(rgba, dtype=np.uint8).copy()
+    orig_arr = np.asarray(rgba, dtype=np.uint8)
+    arr = orig_arr.copy()
+    ink_guard_mask: np.ndarray | None = None
+    if ops.get("protect_interior_ink"):
+        a_orig = Image.fromarray(np.where(orig_arr[:, :, 3] > 160, 255, 0).astype(np.uint8), "L")
+        inner_core = np.asarray(a_orig.filter(ImageFilter.MinFilter(5)), dtype=np.uint8) > 128
+        luma = (
+            0.299 * orig_arr[:, :, 0].astype(np.float32)
+            + 0.587 * orig_arr[:, :, 1].astype(np.float32)
+            + 0.114 * orig_arr[:, :, 2].astype(np.float32)
+        )
+        ink_guard_mask = inner_core & (luma < 56.0)
 
     # 1. Freehand erase strokes
     arr = _apply_erase_strokes(arr, ops.get("erase_strokes") or [], hard_edge=bool(ops.get("pixel_snap_grid")))
@@ -529,11 +734,16 @@ def apply_image_refinements(
             str(ops.get("outline_color") or "#141820"),
         )
 
+    if ink_guard_mask is not None and ink_guard_mask.any() and arr.shape == orig_arr.shape:
+        arr[ink_guard_mask] = orig_arr[ink_guard_mask]
+
     out = Image.fromarray(arr, "RGBA")
     if ops.get("auto_center_trim"):
         out = _auto_center(out, int(ops.get("pad_margin") or 8), preserve_size=preserve_size or im.size)
     elif preserve_size and out.size != preserve_size:
         out = out.resize(preserve_size, Image.Resampling.NEAREST if grid > 0 else Image.Resampling.LANCZOS)
+    if ops.get("region_box"):
+        out = _enforce_region_box(rgba, out, ops.get("region_box"))
     return out
 
 
@@ -608,6 +818,7 @@ def _merge_preserved_frame_meta(
     tick_rate: int = 60,
     gif_frames: list[Image.Image] | None = None,
     frames_dir: Path | None = None,
+    updated_frames: list[Image.Image] | None = None,
 ) -> tuple[list[dict[str, Any]], list[int]]:
     """Preserve timing/phase/anchor metadata across Workbench edits and refresh GIF delays & per-frame PNGs."""
     src_list = list(src_frames or [])
@@ -655,6 +866,10 @@ def _merge_preserved_frame_meta(
         if frames_dir is not None and frames_dir.is_dir():
             rel_name = f"frame_{out_idx:03d}.png"
             merged["frameFile"] = f"{frames_dir.name}/{rel_name}"
+        if updated_frames is not None and out_idx < len(updated_frames):
+            uf_im = updated_frames[out_idx]
+            merged["alphaBbox"] = _compute_alpha_bbox(uf_im)
+            merged["sha256"] = _hash_rgba_image(uf_im)
         merged_out.append(merged)
 
     if frames_dir is not None and frames_dir.is_dir() and gif_frames is not None:
@@ -1084,7 +1299,13 @@ def _current_pivot_for_ctx(ctx: dict[str, Any]) -> tuple[float, float]:
     return 0.5, 0.5
 
 
-def inspect_target(roots: dict[str, Path], target: dict[str, Any], *, frame_index: int = 0) -> dict[str, Any]:
+def inspect_target(
+    roots: dict[str, Path],
+    target: dict[str, Any],
+    *,
+    frame_index: int = 0,
+    include_images: bool = True,
+) -> dict[str, Any]:
     ctx = _resolve_target_context(roots, target)
     orig_frames, seq_meta = _load_working_source_frames(ctx)
     cur_frames = orig_frames
@@ -1127,7 +1348,7 @@ def inspect_target(roots: dict[str, Path], target: dict[str, Any], *, frame_inde
         qa_info = ctx["kit"].get("qa_summary")
 
     hist_summary = version_history.get_history_summary(ctx)
-    return {
+    res_info: dict[str, Any] = {
         "ok": True,
         "target_type": ctx["target_type"],
         "source_id": ctx["source_id"],
@@ -1135,6 +1356,8 @@ def inspect_target(roots: dict[str, Path], target: dict[str, Any], *, frame_inde
         "label": ctx["label"],
         "width": disp.width,
         "height": disp.height,
+        "alpha_bbox": _compute_alpha_bbox(disp),
+        "current_sha256": _hash_rgba_image(disp),
         "is_sequence": ctx["is_sequence"],
         "orig_frame_count": len(orig_frames),
         "frame_count": len(cur_frames),
@@ -1145,11 +1368,13 @@ def inspect_target(roots: dict[str, Path], target: dict[str, Any], *, frame_inde
         "can_revert": ctx["can_revert"],
         "saved_ops": normalize_refinement_ops(ctx["saved_ops"]),
         "qa": qa_info,
-        "original_png_b64": _encode_png_b64(orig_im),
-        "current_png_b64": _encode_png_b64(disp),
-        "frame_thumbs_b64": [_encode_png_b64(fr) for fr in cur_frames[:48]] if ctx["is_sequence"] else [],
         **hist_summary,
     }
+    if include_images:
+        res_info["original_png_b64"] = _encode_png_b64(orig_im)
+        res_info["current_png_b64"] = _encode_png_b64(disp)
+        res_info["frame_thumbs_b64"] = [_encode_png_b64(fr) for fr in cur_frames[:48]] if ctx["is_sequence"] else []
+    return res_info
 
 
 def preview_target(
@@ -1377,6 +1602,8 @@ _VALID_REFINEMENT_OP_KEYS = frozenset({
     "pivotX", "pivotY",
     "trimStart", "trimEnd",
     "dropFrames",
+    "protectInteriorInk", "protect_interior_ink",
+    "regionBox", "region_box",
 })
 
 
@@ -1386,8 +1613,13 @@ def apply_target(
     ops_raw: dict[str, Any] | None,
     *,
     qa_runner: Any | None = None,
+    include_images: bool = True,
+    operation_id: str = "",
 ) -> dict[str, Any]:
     ctx = _resolve_target_context(roots, target)
+    replay = _check_op_receipt(ctx["backup_dir"], operation_id)
+    if replay is not None:
+        return replay
     if isinstance(ops_raw, dict):
         unknown = sorted(str(k) for k in ops_raw.keys() if k not in _REFINEMENT_ROUTING_KEYS and k not in _VALID_REFINEMENT_OP_KEYS)
         if unknown:
@@ -1442,10 +1674,12 @@ def apply_target(
             tick_rate=int(seq_meta.get("tickRate") or 60),
             gif_frames=gif_frames,
             frames_dir=frames_subdir,
+            updated_frames=refined_frames,
         )
         if frames_subdir.is_dir():
             for idx_r, rf in enumerate(refined_frames):
                 _save_png_atomic(rf, frames_subdir / f"frame_{idx_r:03d}.png")
+        _invalidate_stale_anim_review_media(ctx["root_dir"], anim_stem)
         gif_frames[0].save(
             ctx["gif_path"],
             save_all=True,
@@ -1659,11 +1893,21 @@ def apply_target(
 
     _invalidate_stale_materials(ctx)
     version_history.record_version(ctx, action="refine", label=_summarize_refine_label(ops), details={"ops": ops})
-    info = inspect_target(roots, target)
+    info = inspect_target(roots, target, include_images=include_images)
     info["applied"] = True
     info["approval_reset"] = True
+    info["effective_ops"] = ops
+    if ttype in ("job_still", "world_component", "ui_component", "directional_direction"):
+        with Image.open(ctx["image_path"]) as cur_after_im:
+            info["diff_metrics"] = _compute_pixel_diff_metrics(orig_frames[0], cur_after_im, ops.get("region_box"))
+    elif ttype in ("job_animation", "directional_clip") and refined_frames:
+        info["diff_metrics"] = _compute_pixel_diff_metrics(orig_frames[0], refined_frames[0], ops.get("region_box"))
     if ttype in ("directional_direction", "directional_clip"):
         info["auto_mirrored_targets"] = mirrored_targets
+    if operation_id:
+        info["operation_id"] = str(operation_id).strip()
+        info["idempotent_replay"] = False
+        _save_op_receipt(ctx["backup_dir"], operation_id, info)
     return info
 
 
@@ -1736,6 +1980,15 @@ def revert_target(
             if bp.is_file():
                 shutil.copy2(bp, p)
         jdir = ctx["root_dir"]
+        anim_stem = ctx["anim_json_path"].name[:-len("_animation.json")] if ctx["anim_json_path"].name.endswith("_animation.json") else ctx["anim_json_path"].stem
+        frames_subdir = jdir / f"{anim_stem}_frames"
+        if frames_subdir.is_dir():
+            rev_frames, _ = _extract_job_anim_frames(ctx["sheet_path"], ctx["anim_json_path"] if ctx["anim_json_path"].is_file() else None)
+            for stale in frames_subdir.glob("frame_*.png"):
+                stale.unlink(missing_ok=True)
+            for idx_rv, rvf in enumerate(rev_frames):
+                _save_png_atomic(rvf, frames_subdir / f"frame_{idx_rv:03d}.png")
+        _invalidate_stale_anim_review_media(jdir, anim_stem)
         refs = _load_job_refinements(jdir)
         (refs.get("items") or {}).pop(ctx["item_id"], None)
         _write_json_atomic(jdir / "refinements.json", refs)
