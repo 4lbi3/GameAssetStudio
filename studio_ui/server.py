@@ -5540,6 +5540,15 @@ def build_app(state: StudioState) -> web.Application:
         raw_cwf = merged_in_vid.get("customWorkflow") if "customWorkflow" in merged_in_vid else merged_in_vid.get("custom_workflow")
         raw_wbind = merged_in_vid.get("workflowBindings") if "workflowBindings" in merged_in_vid else merged_in_vid.get("workflow_bindings")
         raw_vov = merged_in_vid.get("videoModelOverrides") if "videoModelOverrides" in merged_in_vid else merged_in_vid.get("video_model_overrides")
+        raw_src_fps = merged_in_vid.get("sourceFps") if merged_in_vid.get("sourceFps") is not None else merged_in_vid.get("source_fps")
+        src_fps_val: float | None = None
+        if raw_src_fps is not None and str(raw_src_fps).strip() != "":
+            try:
+                src_fps_val = float(raw_src_fps)
+            except (TypeError, ValueError) as exc:
+                raise web.HTTPBadRequest(text=f"Invalid sourceFps={raw_src_fps!r}: must be a positive number") from exc
+            if src_fps_val <= 0.0 or src_fps_val > 240.0:
+                raise web.HTTPBadRequest(text=f"Invalid sourceFps={src_fps_val}: must be between 0 and 240")
         sync_audio = (
             bool(merged_in_vid["syncAudio"])
             if "syncAudio" in merged_in_vid
@@ -5597,6 +5606,9 @@ def build_app(state: StudioState) -> web.Application:
             anim_item["workflowBindings"] = raw_wbind
         if isinstance(raw_vov, dict):
             anim_item["videoModelOverrides"] = raw_vov
+        if src_fps_val is not None:
+            anim_defaults["sourceFps"] = src_fps_val
+            anim_item["sourceFps"] = src_fps_val
 
         avail_mc = _available_wan_motion_controls() if video_backend == "wan2.2" else {}
         mc_req = str(anim_item.get("motionControl") or "auto").strip().lower()
@@ -5680,6 +5692,13 @@ def build_app(state: StudioState) -> web.Application:
             except json.JSONDecodeError as exc:
                 raise web.HTTPBadRequest(text=f"Invalid workflow JSON string: {exc}") from exc
         bindings = body.get("bindings") if isinstance(body.get("bindings"), dict) else None
+        raw_tpl_fps = body.get("source_fps") if body.get("source_fps") is not None else body.get("sourceFps")
+        tpl_src_fps: float | None = None
+        if raw_tpl_fps is not None and str(raw_tpl_fps).strip() != "":
+            try:
+                tpl_src_fps = float(raw_tpl_fps)
+            except (TypeError, ValueError) as exc:
+                raise web.HTTPBadRequest(text=f"Invalid source_fps={raw_tpl_fps!r}") from exc
         try:
             saved = await asyncio.to_thread(
                 video_workflow_adapters.save_custom_workflow,
@@ -5688,6 +5707,7 @@ def build_app(state: StudioState) -> web.Application:
                 name=str(body.get("name") or raw_id),
                 description=str(body.get("description") or ""),
                 bindings=bindings,
+                source_fps=tpl_src_fps,
                 output_root=OUTPUT_ROOT,
             )
         except ValueError as exc:
@@ -5763,6 +5783,7 @@ def build_app(state: StudioState) -> web.Application:
             "videoBackend", "video_backend", "videoWorkflowId", "video_workflow_id",
             "customWorkflow", "custom_workflow", "workflowBindings", "workflow_bindings",
             "videoModelOverrides", "video_model_overrides", "syncAudio", "sync_audio",
+            "sourceFps", "source_fps",
         )
         shared_defaults = {k: body[k] for k in shared_keys if k in body}
         ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")

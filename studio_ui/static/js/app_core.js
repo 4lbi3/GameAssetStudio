@@ -1508,10 +1508,15 @@ if (_animUploadWfBtn && _animWfFileInp) {
       const rawText = await file.text();
       const parsed = JSON.parse(rawText);
       const baseName = file.name.replace(/\.json$/i, "");
+      const srcFpsInp = document.getElementById("animSourceFpsInput");
+      const saveBody = { id: baseName, name: baseName, workflow: parsed };
+      if (srcFpsInp && srcFpsInp.value !== "" && Number(srcFpsInp.value) > 0) {
+        saveBody.source_fps = Number(srcFpsInp.value);
+      }
       const r = await fetch("/api/video_workflows", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: baseName, name: baseName, workflow: parsed }),
+        body: JSON.stringify(saveBody),
       });
       if (!r.ok) { showToast(await r.text(), "err"); return; }
       const saved = (await r.json()).workflow;
@@ -1711,6 +1716,10 @@ document.getElementById("startAnimBtn").onclick = async () => {
     if (syncAudEl) payload.syncAudio = Boolean(syncAudEl.checked);
     const wfSelEl = document.getElementById("animWorkflowIdSel");
     if (wfSelEl && wfSelEl.value) payload.videoWorkflowId = wfSelEl.value;
+    const srcFpsEl = document.getElementById("animSourceFpsInput");
+    if (srcFpsEl && srcFpsEl.value !== "" && Number(srcFpsEl.value) > 0) {
+      payload.sourceFps = Number(srcFpsEl.value);
+    }
   }
   if (document.getElementById("animUseMannequinChk")?.checked && typeof window.getCustomPoseJoints === "function") {
     payload.customPoseJoints = window.getCustomPoseJoints();

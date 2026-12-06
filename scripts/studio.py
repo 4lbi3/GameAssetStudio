@@ -2911,6 +2911,7 @@ def cmd_animate(args: argparse.Namespace) -> int:
     vid_backend = video_workflow_adapters.normalize_video_backend(getattr(args, "video_backend", "wan2.2"))
     wf_arg = str(getattr(args, "video_workflow", "") or "").strip()
     sync_audio = bool(getattr(args, "sync_audio", True))
+    explicit_src_fps = getattr(args, "source_fps", None)
     if wf_arg and vid_backend == "wan2.2":
         vid_backend = "custom_workflow"
 
@@ -2927,6 +2928,9 @@ def cmd_animate(args: argparse.Namespace) -> int:
     synced_audio_stage: Path | None = None
     synced_audio_meta: dict | None = None
     adapter_meta: dict | None = None
+    collected_src_fps: float | None = None
+    collected_pts: list[float] | None = None
+    collected_src_dur: float | None = None
 
     try:
         if vid_backend != "wan2.2":
@@ -2953,6 +2957,7 @@ def cmd_animate(args: argparse.Namespace) -> int:
                 cfg=cfg,
                 output_prefix=prefix,
                 sync_audio=sync_audio,
+                source_fps=explicit_src_fps,
                 workflow_id=wf_id,
                 custom_workflow=inline_wf,
                 output_root=inferred_out_root,
@@ -2971,8 +2976,13 @@ def cmd_animate(args: argparse.Namespace) -> int:
                 audio_stage_path=cand_wav,
                 prompt_graph=graph,
                 bindings=(adapter_meta or {}).get("binding"),
+                source_fps=explicit_src_fps,
+                backend_name=vid_backend,
             )
             frames_generated_count = int(collected["frames_count"])
+            collected_src_fps = collected.get("source_fps")
+            collected_pts = collected.get("source_frame_timestamps_s")
+            collected_src_dur = collected.get("source_duration_s")
             if collected.get("audio") and cand_wav.is_file():
                 synced_audio_stage = cand_wav
                 synced_audio_meta = collected["audio"]
@@ -3081,6 +3091,11 @@ def cmd_animate(args: argparse.Namespace) -> int:
         synced_summary: dict | None = None
         if synced_audio_stage is not None and synced_audio_meta is not None:
             inferred_out_root = args.out.parent.parent if args.out.parent.name == "jobs" else (STUDIO_ROOT / "output")
+            eff_src_fps = (
+                collected_src_fps
+                if collected_src_fps is not None
+                else (explicit_src_fps if explicit_src_fps is not None else (adapter_meta or {}).get("source_fps"))
+            )
             synced_summary = video_workflow_adapters.attach_synced_audio_to_animation(
                 src_wav_path=synced_audio_stage,
                 audio_meta=synced_audio_meta,
@@ -3092,8 +3107,10 @@ def cmd_animate(args: argparse.Namespace) -> int:
                 frame_count=args.target_frames,
                 backend_name=vid_backend,
                 output_root=inferred_out_root,
-                source_fps=float((adapter_meta or {}).get("source_fps") or 24.0),
+                source_fps=eff_src_fps,
                 raw_frame_count=frames_generated_count,
+                source_frame_timestamps_s=collected_pts,
+                source_duration_s=collected_src_dur,
             )
             exported["synced_audio"] = synced_summary["synced_audio_file"]
             exported["timeline"] = synced_summary["timeline_path"]
@@ -5010,6 +5027,11 @@ def _batch_run_animations(
             "custom_workflow": merged.get("customWorkflow") if isinstance(merged.get("customWorkflow"), dict) else (merged.get("custom_workflow") if isinstance(merged.get("custom_workflow"), dict) else None),
             "workflow_bindings": merged.get("workflowBindings") if isinstance(merged.get("workflowBindings"), dict) else (merged.get("workflow_bindings") if isinstance(merged.get("workflow_bindings"), dict) else None),
             "video_model_overrides": merged.get("videoModelOverrides") if isinstance(merged.get("videoModelOverrides"), dict) else (merged.get("video_model_overrides") if isinstance(merged.get("video_model_overrides"), dict) else None),
+            "source_fps": (
+                float(merged["sourceFps"])
+                if merged.get("sourceFps") is not None
+                else (float(merged["source_fps"]) if merged.get("source_fps") is not None else None)
+            ),
             "sync_audio": (
                 bool(merged["syncAudio"])
                 if "syncAudio" in merged
@@ -5152,6 +5174,7 @@ def _batch_run_animations(
                 cfg=run["cfg"],
                 output_prefix=prefix,
                 sync_audio=bool(run.get("sync_audio", True)),
+                source_fps=run.get("source_fps"),
                 workflow_id=str(run.get("video_workflow_id") or ""),
                 custom_workflow=run.get("custom_workflow"),
                 workflow_bindings=run.get("workflow_bindings"),
@@ -5172,6 +5195,8 @@ def _batch_run_animations(
                 audio_stage_path=cand_wav,
                 prompt_graph=graph_plug,
                 bindings=(adapter_meta or {}).get("binding"),
+                source_fps=run.get("source_fps"),
+                backend_name=vbackend,
             )
             run["raw_dir"] = raw_dir
             run["raw_files"] = list(collected["raw_files"])
@@ -5180,6 +5205,13 @@ def _batch_run_animations(
             run["phase_low_s"] = 0.0
             run["vram_after_mb"] = query_gpu_mem_used_mb()
             run["adapter_meta"] = adapter_meta
+            run["resolved_source_fps"] = (
+                collected.get("source_fps")
+                if collected.get("source_fps") is not None
+                else (run.get("source_fps") if run.get("source_fps") is not None else (adapter_meta or {}).get("source_fps"))
+            )
+            run["source_frame_timestamps_s"] = collected.get("source_frame_timestamps_s")
+            run["source_duration_s"] = collected.get("source_duration_s")
             if collected.get("audio") and cand_wav.is_file():
                 run["synced_audio_stage"] = cand_wav
                 run["synced_audio_meta"] = collected["audio"]
@@ -5389,6 +5421,9 @@ def _batch_run_animations(
                 if merged_aud_meta is not None:
                     job["synced_audio_stage"] = merged_wav
                     job["synced_audio_meta"] = merged_aud_meta
+                    job["resolved_source_fps"] = merged_aud_meta.get("source_fps")
+                    job["source_frame_timestamps_s"] = None
+                    job["source_duration_s"] = merged_aud_meta.get("duration_s")
 
         needs_birefnet = any(j["cutout"] == "birefnet" for j in jobs)
         free_comfy_memory(base_url, unload_models=bool(needs_birefnet and _should_unload_for_birefnet(base_url)))
@@ -5452,6 +5487,15 @@ def _batch_run_animations(
                                     if job["out_dir"].parent.name == "jobs"
                                     else (STUDIO_ROOT / "output")
                                 )
+                                job_src_fps = (
+                                    job.get("resolved_source_fps")
+                                    if job.get("resolved_source_fps") is not None
+                                    else (
+                                        job.get("source_fps")
+                                        if job.get("source_fps") is not None
+                                        else (job.get("adapter_meta") or {}).get("source_fps")
+                                    )
+                                )
                                 synced_summary = video_workflow_adapters.attach_synced_audio_to_animation(
                                     src_wav_path=Path(job["synced_audio_stage"]),
                                     audio_meta=dict(job["synced_audio_meta"]),
@@ -5464,10 +5508,12 @@ def _batch_run_animations(
                                     backend_name=str(job.get("video_backend") or "custom_workflow"),
                                     project_id=project_id,
                                     output_root=inferred_out_root,
-                                    source_fps=float((job.get("adapter_meta") or {}).get("source_fps") or 24.0),
+                                    source_fps=job_src_fps,
                                     raw_frame_count=int(job["frames_generated"]),
                                     source_frame_indices=anim_info.get("sourceFrameIndices"),
                                     frame_multipliers=job.get("frame_durations"),
+                                    source_frame_timestamps_s=job.get("source_frame_timestamps_s"),
+                                    source_duration_s=job.get("source_duration_s"),
                                 )
                                 exported["synced_audio"] = synced_summary["synced_audio_file"]
                                 exported["timeline"] = synced_summary["timeline_path"]
@@ -5920,6 +5966,12 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Automatically attach synchronized audio generated by MiniMax H3 / custom workflows onto the animation timeline",
+    )
+    a.add_argument(
+        "--source-fps",
+        type=float,
+        default=None,
+        help="Explicit source frame rate for custom PNG-sequence workflows with synced audio (video containers auto-detect FPS/timestamps)",
     )
     a.add_argument("--out", type=Path, default=STUDIO_ROOT / "output")
     a.add_argument("--name", default="anim")

@@ -204,13 +204,15 @@ def _encode_sprite_mp4_bytes(
     w: int = 128,
     h: int = 128,
     final_color: tuple[int, int, int] = (235, 30, 215),
+    fps: float = 24.0,
+    flash_frames: dict[int, tuple[int, int, int]] | None = None,
 ) -> bytes:
     import cv2  # noqa: PLC0415
     import tempfile
 
     with tempfile.TemporaryDirectory() as td:
         vp = Path(td) / "vhs_out.mp4"
-        writer = cv2.VideoWriter(str(vp), cv2.VideoWriter_fourcc(*"mp4v"), 24.0, (w, h))
+        writer = cv2.VideoWriter(str(vp), cv2.VideoWriter_fourcc(*"mp4v"), float(fps), (w, h))
         assert writer.isOpened()
         try:
             for idx in range(frame_count):
@@ -220,6 +222,7 @@ def _encode_sprite_mp4_bytes(
                     h,
                     shift_x=int(round(np.sin(idx * 0.25) * 14)),
                     color=final_color if idx == frame_count - 1 else (80, 180, 240),
+                    flash_rgb=(flash_frames or {}).get(idx),
                 )
                 stage = Image.fromarray(bg, "RGB").convert("RGBA")
                 stage.alpha_composite(spr)
@@ -1006,8 +1009,13 @@ async def test_http_video_workflows_api_wav_streaming_and_mcp_126_tool_parity(
         assert r_bad.status == 400
 
         tpl_doc = video_workflow_adapters.load_custom_workflow_doc("custom_vhs_i2v_template")["prompt"]
-        r_save = await client.post("/api/video_workflows", json={"id": "my_h3_wf", "workflow": tpl_doc})
+        r_save = await client.post(
+            "/api/video_workflows",
+            json={"id": "my_h3_wf", "workflow": tpl_doc, "source_fps": 30},
+        )
         assert r_save.status == 200
+        saved_wf = (await r_save.json())["workflow"]
+        assert saved_wf["source_fps"] == 30.0
         assert (await client.get("/api/video_workflows/my_h3_wf")).status == 200
         assert (await client.delete("/api/video_workflows/my_h3_wf")).status == 200
 
@@ -1019,3 +1027,301 @@ async def test_http_video_workflows_api_wav_streaming_and_mcp_126_tool_parity(
         assert r_wav.status == 200 and (await r_wav.read())[:4] == b"RIFF"
 
     assert len(mcp_server.TOOLS) == 126
+    anim_tool = next(t for t in mcp_server.TOOLS if t["name"] == "animate_sprite")
+    batch_anim_tool = next(t for t in mcp_server.TOOLS if t["name"] == "batch_animate_sprites")
+    assert "source_fps" in anim_tool["inputSchema"]["properties"]
+    assert "source_fps" in batch_anim_tool["inputSchema"]["properties"]
+
+
+# ---------------------------------------------------------------------------
+# Codex Follow-Up Regression Suite: 30 FPS Video, 30 FPS PNG Sequences & VFR PTS
+# ---------------------------------------------------------------------------
+
+def test_custom_workflow_30fps_video_png_sequence_and_vfr_timestamps_sync(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out_root = tmp_path / "output"
+    jobs_root = out_root / "jobs"
+    job_dir = jobs_root / "20261206_201500_30fps_custom"
+    job_dir.mkdir(parents=True)
+
+    start_path = job_dir / "hero_start.png"
+    _make_sprite_rgba(96, 96).save(start_path, "PNG")
+
+    sr = 24000
+    flash_yellow = (250, 235, 20)
+
+    # 30-frame 30.0 FPS video (1.000s) with flash on frame 15 ([0.500s, 0.533s])
+    # + 1.000s stereo WAV with sharp audible marker at EXACTLY 0.500s (sample 12000)
+    mp4_30fps = _encode_sprite_mp4_bytes(
+        frame_count=30,
+        w=96,
+        h=96,
+        fps=30.0,
+        flash_frames={15: flash_yellow},
+    )
+    pngs_30fps = [
+        _png_bytes(
+            Image.alpha_composite(
+                Image.new("RGBA", (96, 96), (27, 30, 36, 255)),
+                _make_sprite_rgba(96, 96, shift_x=i - 15, flash_rgb=flash_yellow if i == 15 else None),
+            ).convert("RGB")
+        )
+        for i in range(30)
+    ]
+    aud_1s = np.zeros((sr, 2), dtype=np.float32)  # 1.000s @ 24 kHz
+    marker_s0 = int(round(0.500 * sr))  # 12000 -> 0.5000s!
+    aud_1s[marker_s0 : marker_s0 + 36, :] = 0.80
+    wav_1s_bytes = _wav_bytes_from_array(aud_1s, sr=sr)
+
+    schema = _official_native_comfy_h3_schema()
+    # Custom opaque video saver node with NO `frame_rate` input in the graph — proving Studio reads 30.0 FPS
+    # directly from the returned `.mp4` container (`probe_video_stream_timing`), not from a hardcoded 24 FPS default!
+    schema["CustomVideoAudioSaver"] = {
+        "input": {"required": {"images": ["IMAGE"], "filename_prefix": ["STRING"]}},
+        "output": [],
+    }
+
+    vid_workflow = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors", "weight_dtype": "default"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors", "type": "minimax"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": "minimax_h3_video_vae_fp16.safetensors"}},
+        "4": {"class_type": "LoadImage", "inputs": {"image": "placeholder.png"}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["2", 0]}},
+        "7": {"class_type": "MiniMaxH3ImageToVideo", "inputs": {"clip": ["2", 0], "vae": ["3", 0], "prompt": "strike", "width": 384, "height": 384, "length": 30, "first_frame": ["4", 0]}},
+        "9": {"class_type": "KSampler", "inputs": {"model": ["1", 0], "seed": 1, "steps": 6, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "positive": ["7", 0], "negative": ["5", 0], "latent_image": ["7", 1], "denoise": 1.0}},
+        "10": {"class_type": "VAEDecode", "inputs": {"samples": ["9", 0], "vae": ["3", 0]}},
+        "11": {"class_type": "CustomVideoAudioSaver", "inputs": {"images": ["10", 0], "filename_prefix": "out30"}},
+        "12": {"class_type": "VAELoader", "inputs": {"vae_name": "minimax_h3_audio_vae_fp32.safetensors"}},
+        "13": {"class_type": "VAEDecodeAudio", "inputs": {"samples": ["9", 0], "vae": ["12", 0]}},
+        "14": {"class_type": "SaveAudio", "inputs": {"audio": ["13", 0], "filename_prefix": "aud30"}},
+    }
+    png_workflow = copy.deepcopy(vid_workflow)
+    png_workflow["11"] = {"class_type": "SaveImage", "inputs": {"images": ["10", 0], "filename_prefix": "seq30"}}
+
+    history_store: dict[str, dict[str, Any]] = {}
+    prompt_seq = 0
+
+    def _mock_http_json(url: str, data: dict | None = None, timeout: int = 120) -> dict[str, Any]:
+        nonlocal prompt_seq
+        parsed = urllib.parse.urlparse(url)
+        if parsed.path in ("/system_stats", "/queue", "/free"):
+            return {"ok": True}
+        if parsed.path == "/object_info":
+            return schema
+        if parsed.path.startswith("/object_info/"):
+            cn = parsed.path.split("/object_info/", 1)[1]
+            return {cn: schema[cn]} if cn in schema else {}
+        if parsed.path == "/prompt" and data is not None:
+            pg = data["prompt"]
+            prompt_seq += 1
+            pid = f"p30_{prompt_seq}"
+            if pg["11"]["class_type"] == "CustomVideoAudioSaver":
+                history_store[pid] = {
+                    "outputs": {
+                        "11": {"gifs": [{"filename": "clip_30fps.mp4", "type": "output"}]},
+                        "14": {"audio": [{"filename": "aud_30fps.wav", "type": "output"}]},
+                    }
+                }
+            else:
+                history_store[pid] = {
+                    "outputs": {
+                        "11": {"images": [{"filename": f"seq30_{i:02d}.png", "type": "output"} for i in range(30)]},
+                        "14": {"audio": [{"filename": "aud_30fps.wav", "type": "output"}]},
+                    }
+                }
+            return {"prompt_id": pid}
+        if parsed.path.startswith("/history/"):
+            pid = parsed.path.split("/history/", 1)[1]
+            return {pid: history_store[pid]} if pid in history_store else {}
+        return {}
+
+    def _mock_view(base_url: str, info: dict[str, Any]) -> bytes:
+        fn = str(info["filename"])
+        if fn == "clip_30fps.mp4":
+            return mp4_30fps
+        if fn == "aud_30fps.wav":
+            return wav_1s_bytes
+        if fn.startswith("seq30_"):
+            return pngs_30fps[int(fn.split("_")[-1].split(".")[0])]
+        raise FileNotFoundError(fn)
+
+    monkeypatch.setattr(studio_cli, "http_json", _mock_http_json)
+    monkeypatch.setattr(studio_cli, "upload_image", lambda base_url, image_path, upload_name: "up_30.png")
+    monkeypatch.setattr(video_workflow_adapters, "_http_get_json", lambda url, timeout=6.0: _mock_http_json(url))
+    monkeypatch.setattr(video_workflow_adapters, "_comfy_view_bytes", _mock_view)
+
+    # 1. Exact Codex reproduction: 30 FPS custom video workflow, NO speed change (30 frames @ 30 FPS), NO explicit sourceFps!
+    #    PLUS 30 -> 15 @ 15 FPS (1.0x speed decimation) AND 30 -> 15 @ 10 FPS (1.5x slower playback: 0.500s -> 0.750s)!
+    manifest_vid = job_dir / "manifest_30fps_vid.json"
+    manifest_vid.write_text(
+        json.dumps({
+            "animDefaults": {
+                "out": str(job_dir),
+                "width": 384,
+                "height": 384,
+                "cellSize": 96,
+                "cols": 6,
+                "cutout": "none",
+                "bgHex": "#1B1E24",
+            },
+            "animations": [
+                {
+                    "name": "vid30_1x",
+                    "start": str(start_path),
+                    "prompt": "strike",
+                    "frames": 30,
+                    "targetFrames": 30,
+                    "fps": 30,
+                    "loop": False,
+                    "pingpong": False,
+                    "videoBackend": "custom_workflow",
+                    "customWorkflow": vid_workflow,
+                    "syncAudio": True,
+                },
+                {
+                    "name": "vid30_decim15",
+                    "start": str(start_path),
+                    "prompt": "strike",
+                    "frames": 30,
+                    "targetFrames": 15,
+                    "fps": 15,
+                    "loop": False,
+                    "pingpong": False,
+                    "videoBackend": "custom_workflow",
+                    "customWorkflow": vid_workflow,
+                    "syncAudio": True,
+                },
+                {
+                    "name": "vid30_slow10",
+                    "start": str(start_path),
+                    "prompt": "strike",
+                    "frames": 30,
+                    "targetFrames": 15,
+                    "fps": 10,
+                    "loop": False,
+                    "pingpong": False,
+                    "videoBackend": "custom_workflow",
+                    "customWorkflow": vid_workflow,
+                    "syncAudio": True,
+                },
+            ],
+        }),
+        encoding="utf-8",
+    )
+    assert studio_cli.main(["batch", str(manifest_vid), "--url", "http://127.0.0.1:59988", "--no-async-cutout"]) == 0
+
+    # Check 1A: 30 frames @ 30 FPS -> marker at 0.500s MUST stay at 0.500s (NOT 0.400s)!
+    doc_30 = json.loads((job_dir / "vid30_1x_animation.json").read_text(encoding="utf-8"))
+    assert doc_30["syncedAudioTimeMap"]["source_fps"] == pytest.approx(30.0, abs=0.05)
+    wav_30, sr_30 = audio_post.read_wav(job_dir / "vid30_1x_synced_audio.wav")
+    assert abs((len(wav_30) / sr_30) - 1.000) <= (1.0 / sr_30)
+    onset_30 = float(np.where(np.abs(wav_30[:, 0]) > 0.2)[0][0]) / float(sr_30)
+    assert onset_30 == pytest.approx(0.500, abs=0.005), f"30 FPS marker drifted to {onset_30:.4f}s (expected 0.500s)!"
+
+    # Check 1B: 30 frames @ 30 FPS decimated to 15 frames @ 15 FPS (1.000s) -> marker still ~0.500s!
+    wav_15, sr_15 = audio_post.read_wav(job_dir / "vid30_decim15_synced_audio.wav")
+    assert abs((len(wav_15) / sr_15) - 1.000) <= (1.0 / sr_15)
+    onset_15 = float(np.where(np.abs(wav_15[:, 0]) > 0.2)[0][0]) / float(sr_15)
+    assert onset_15 == pytest.approx(0.500, abs=0.020)
+
+    # Check 1C: 30 frames @ 30 FPS packed to 15 frames @ 10 FPS (1.500s) -> marker moves to 0.750s (NOT 0.600s)!
+    wav_10, sr_10 = audio_post.read_wav(job_dir / "vid30_slow10_synced_audio.wav")
+    assert abs((len(wav_10) / sr_10) - 1.500) <= (1.0 / sr_10)
+    onset_10 = float(np.where(np.abs(wav_10[:, 0]) > 0.2)[0][0]) / float(sr_10)
+    assert onset_10 == pytest.approx(0.750, abs=0.025)
+
+    # 2. PNG-sequence custom workflow + synced audio:
+    #    - WITHOUT explicit `sourceFps`: MUST reject cleanly instead of silently assuming 24 FPS!
+    manifest_png_missing = job_dir / "manifest_png_missing_fps.json"
+    manifest_png_missing.write_text(
+        json.dumps({
+            "animDefaults": {"out": str(job_dir), "cellSize": 96, "cutout": "none"},
+            "animations": [{
+                "name": "png30_missing",
+                "start": str(start_path),
+                "prompt": "strike",
+                "frames": 30,
+                "targetFrames": 30,
+                "fps": 30,
+                "loop": False,
+                "pingpong": False,
+                "videoBackend": "custom_workflow",
+                "customWorkflow": png_workflow,
+                "syncAudio": True,
+            }],
+        }),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="without an explicit source frame rate"):
+        studio_cli.main(["batch", str(manifest_png_missing), "--url", "http://127.0.0.1:59988", "--no-async-cutout"])
+
+    #    - WITH explicit `sourceFps: 30`: marker at 0.500s stays at 0.500s!
+    manifest_png_ok = job_dir / "manifest_png_30fps.json"
+    manifest_png_ok.write_text(
+        json.dumps({
+            "animDefaults": {"out": str(job_dir), "cellSize": 96, "cutout": "none"},
+            "animations": [{
+                "name": "png30_ok",
+                "start": str(start_path),
+                "prompt": "strike",
+                "frames": 30,
+                "targetFrames": 30,
+                "fps": 30,
+                "sourceFps": 30,
+                "loop": False,
+                "pingpong": False,
+                "videoBackend": "custom_workflow",
+                "customWorkflow": png_workflow,
+                "syncAudio": True,
+            }],
+        }),
+        encoding="utf-8",
+    )
+    assert studio_cli.main(["batch", str(manifest_png_ok), "--url", "http://127.0.0.1:59988", "--no-async-cutout"]) == 0
+    wav_png30, sr_png30 = audio_post.read_wav(job_dir / "png30_ok_synced_audio.wav")
+    onset_png30 = float(np.where(np.abs(wav_png30[:, 0]) > 0.2)[0][0]) / float(sr_png30)
+    assert onset_png30 == pytest.approx(0.500, abs=0.005)
+
+    # 3. Variable Frame Rate (`source_frame_timestamps_s` VFR):
+    #    16 raw frames over 1.000s: frames 0..7 slow (0.100s each -> [0.00, 0.80]), frames 8..15 fast (0.025s each -> [0.80, 1.00]).
+    #    Impulse at 0.805s (start of raw frame 8) MUST land on output frame 8 ([0.500s, 0.5625s]) when packed at constant 16 FPS!
+    vfr_raw = tmp_path / "vfr_raw"
+    vfr_raw.mkdir()
+    for i in range(16):
+        bg = Image.new("RGBA", (96, 96), (27, 30, 36, 255))
+        bg.alpha_composite(_make_sprite_rgba(96, 96, shift_x=i - 8, flash_rgb=flash_yellow if i == 8 else None))
+        bg.convert("RGB").save(vfr_raw / f"f_{i:04d}.png")
+    vfr_pts = [i * 0.100 for i in range(8)] + [0.800 + (i - 8) * 0.025 for i in range(8, 16)]
+    aud_vfr = np.zeros((sr, 2), dtype=np.float32)
+    s_vfr = int(round(0.805 * sr))
+    aud_vfr[s_vfr : s_vfr + 30, :] = 0.80
+    vfr_wav_src = tmp_path / "vfr_src.wav"
+    audio_post.write_wav(vfr_wav_src, aud_vfr, sample_rate=sr)
+
+    vfr_job = jobs_root / "20261206_201500_vfr_case"
+    pack_spritesheet.pack_animation(
+        vfr_raw, vfr_job, "vfr_hit", cell_size=96, target_frames=16, fps=16,
+        loop=False, pingpong=False, cutout="none", trim_static=False, return_to_start=False,
+    )
+    video_workflow_adapters.attach_synced_audio_to_animation(
+        src_wav_path=vfr_wav_src,
+        audio_meta={"duration_s": 1.0, "sample_rate": sr, "channels": 2},
+        job_out_dir=vfr_job,
+        anim_name="vfr_hit",
+        prompt_text="vfr strike",
+        fps=16.0,
+        loop=False,
+        frame_count=16,
+        backend_name="custom_workflow",
+        output_root=out_root,
+        raw_frame_count=16,
+        source_frame_timestamps_s=vfr_pts,
+        source_duration_s=1.0,
+    )
+    wav_vfr_out, sr_vfr_out = audio_post.read_wav(vfr_job / "vfr_hit_synced_audio.wav")
+    onset_vfr = float(np.where(np.abs(wav_vfr_out[:, 0]) > 0.2)[0][0]) / float(sr_vfr_out)
+    # Frame 8 in constant 16 FPS occupies [0.500s, 0.5625s]; 0.805s is 20% into frame 8 ([0.800, 0.825]) -> ~0.5125s!
+    assert onset_vfr == pytest.approx(0.5125, abs=0.020), f"VFR marker landed at {onset_vfr:.4f}s instead of ~0.5125s!"
+

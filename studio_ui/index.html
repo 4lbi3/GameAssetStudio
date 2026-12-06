@@ -739,6 +739,10 @@
                       <option value="">Select a saved or bundled API workflow...</option>
                     </select>
                   </div>
+                  <div style="width:170px">
+                    <label class="field-label" for="animSourceFpsInput" title="Auto-probed from MP4/WebM containers; set explicitly for PNG-sequence workflows with synced audio">Source FPS (PNG Seq)</label>
+                    <input class="input" id="animSourceFpsInput" type="number" min="1" max="240" step="any" placeholder="Auto (video)">
+                  </div>
                   <div>
                     <input type="file" id="animWorkflowFileInput" accept=".json,application/json" style="display:none">
                     <button type="button" class="btn btn-sm" id="animUploadWorkflowBtn">Import Export (API) JSON…</button>

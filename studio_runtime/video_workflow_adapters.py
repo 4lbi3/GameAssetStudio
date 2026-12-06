@@ -655,6 +655,22 @@ def inspect_workflow_bindings(
         or (audio_savers[0] if len(set(audio_savers)) == 1 else "")
     ) or None
 
+    explicit_src_fps: float | None = None
+    if ov.get("source_fps") is not None:
+        val_fps = float(ov["source_fps"])
+        if val_fps <= 0.0 or val_fps > 240.0:
+            raise ValueError(f"Invalid workflow source_fps={val_fps}; must be in (0, 240].")
+        explicit_src_fps = round(val_fps, 4)
+
+    graph_fps_cands: set[float] = set()
+    for node in graph.values():
+        inps = node.get("inputs") or {}
+        for fk in ("frame_rate", "fps"):
+            fv = inps.get(fk)
+            if isinstance(fv, (int, float)) and not isinstance(fv, bool) and 0.5 <= float(fv) <= 240.0:
+                graph_fps_cands.add(round(float(fv), 4))
+    inferred_graph_fps = next(iter(graph_fps_cands)) if len(graph_fps_cands) == 1 else None
+
     raw_dump = json.dumps(graph)
     placeholders = sorted(set(TOKEN_INLINE_RE.findall(raw_dump)))
 
@@ -666,6 +682,8 @@ def inspect_workflow_bindings(
         "negative_node": neg_node,
         "frame_output_node": frame_out_node,
         "audio_output_node": audio_out_node,
+        "source_fps": explicit_src_fps,
+        "inferred_graph_fps": inferred_graph_fps,
         "sampler_nodes": sampler_nodes,
         "frame_length_nodes": frame_nodes,
         "image_savers": image_savers,
@@ -852,19 +870,27 @@ def save_custom_workflow(
     name: str = "",
     description: str = "",
     bindings: dict[str, Any] | None = None,
+    source_fps: float | None = None,
     output_root: Path | None = None,
 ) -> dict[str, Any]:
     """Validate and persist a reusable ComfyUI API video workflow under `output/_video_workflows/<id>.json`."""
     wid = validate_workflow_id(workflow_id)
     clean_graph = validate_comfy_api_graph(raw_graph)
-    binding_report = inspect_workflow_bindings(clean_graph, bindings_override=bindings)
+    eff_bindings = dict(bindings or {})
+    if source_fps is not None:
+        sf = float(source_fps)
+        if sf <= 0.0 or sf > 240.0:
+            raise ValueError(f"Invalid source_fps={source_fps}; expected (0, 240].")
+        eff_bindings["source_fps"] = round(sf, 4)
+    binding_report = inspect_workflow_bindings(clean_graph, bindings_override=eff_bindings)
     root = custom_workflows_root(output_root)
     root.mkdir(parents=True, exist_ok=True)
     doc = {
         "id": wid,
         "name": str(name or wid).strip()[:80],
         "description": str(description or "").strip()[:300],
-        "bindings": dict(bindings or {}),
+        "bindings": eff_bindings,
+        "source_fps": eff_bindings.get("source_fps"),
         "binding_report": binding_report,
         "prompt": clean_graph,
         "updated_at": _now_iso(),
@@ -1302,6 +1328,7 @@ def build_pluggable_video_prompt(
     cfg: float,
     output_prefix: str,
     sync_audio: bool = True,
+    source_fps: float | None = None,
     workflow_id: str = "",
     custom_workflow: dict[str, Any] | None = None,
     workflow_bindings: dict[str, Any] | None = None,
@@ -1311,24 +1338,35 @@ def build_pluggable_video_prompt(
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     """Build and schema-validate a ComfyUI prompt dict for `minimax_h3`, `ltx_video`, or `custom_workflow`."""
     norm_backend = normalize_video_backend(backend)
+    if source_fps is not None and (float(source_fps) <= 0.0 or float(source_fps) > 240.0):
+        raise ValueError(f"Invalid source_fps={source_fps}; must be between 0 and 240.")
     caps = probe_comfy_video_capabilities(base_url, object_info_override=object_info_override)
     obj_info = caps.get("object_info") if isinstance(caps.get("object_info"), dict) else {}
 
     if norm_backend == "custom_workflow":
+        doc_src_fps: float | None = None
         if custom_workflow is not None:
             raw_graph = custom_workflow
-            eff_bindings = workflow_bindings
+            eff_bindings = dict(workflow_bindings or {})
             wf_source = "inline_json"
         elif workflow_id:
             doc = load_custom_workflow_doc(workflow_id, output_root=output_root)
             raw_graph = doc["prompt"]
             eff_bindings = {**(doc.get("bindings") or {}), **(workflow_bindings or {})}
+            if doc.get("source_fps") is not None:
+                doc_src_fps = float(doc["source_fps"])
             wf_source = f"saved:{workflow_id}"
         else:
             raise ValueError(
                 "video_backend='custom_workflow' requires either `video_workflow_id` (a saved/bundled template) "
                 "or an inline `custom_workflow` ComfyUI API JSON object."
             )
+        if source_fps is not None:
+            eff_bindings["source_fps"] = float(source_fps)
+        elif doc_src_fps is not None and "source_fps" not in eff_bindings:
+            eff_bindings["source_fps"] = doc_src_fps
+
+        token_fps = int(round(float(eff_bindings.get("source_fps") or fps or 24)))
         graph, bind_rep = bind_custom_comfy_workflow(
             raw_graph,
             start_uploaded=start_uploaded,
@@ -1341,7 +1379,7 @@ def build_pluggable_video_prompt(
             frames=frames,
             steps=steps,
             cfg=cfg,
-            fps=int(round(fps or 24)),
+            fps=token_fps,
             output_prefix=output_prefix,
             bindings_override=eff_bindings,
         )
@@ -1351,7 +1389,16 @@ def build_pluggable_video_prompt(
                 raise RuntimeError(
                     f"Custom workflow failed ComfyUI `/object_info` schema validation before submission: {'; '.join(errs[:4])}"
                 )
-        return graph, {"backend": "custom_workflow", "workflow_source": wf_source, "binding": bind_rep, "source_fps": 24.0}
+        # Do NOT hardcode 24.0 here: video containers provide their own actual FPS/timestamps on decode,
+        # while PNG sequences require explicit `source_fps` (`eff_bindings['source_fps']`).
+        explicit_seq_fps = bind_rep.get("source_fps")
+        return graph, {
+            "backend": "custom_workflow",
+            "workflow_source": wf_source,
+            "binding": bind_rep,
+            "source_fps": float(explicit_seq_fps) if explicit_seq_fps is not None else None,
+            "inferred_graph_fps": bind_rep.get("inferred_graph_fps"),
+        }
 
     if norm_backend == "minimax_h3":
         ov = dict(model_overrides or {})
@@ -1462,6 +1509,122 @@ def _comfy_view_bytes(base_url: str, item_info: dict[str, Any]) -> bytes:
         "type": item_info.get("type", "output"),
     })
     return _http_get_bytes(f"{str(base_url).rstrip('/')}/view?{params}", timeout=180.0)
+
+
+def _parse_ffprobe_rate(raw_rate: Any) -> float | None:
+    s = str(raw_rate or "").strip()
+    if not s or s in ("0/0", "N/A"):
+        return None
+    if "/" in s:
+        num_s, den_s = s.split("/", 1)
+        try:
+            num, den = float(num_s), float(den_s)
+            if den > 0.0 and num > 0.0:
+                val = num / den
+                return val if 0.5 <= val <= 240.0 else None
+        except ValueError:
+            return None
+    try:
+        val = float(s)
+        return val if 0.5 <= val <= 240.0 else None
+    except ValueError:
+        return None
+
+
+def probe_video_stream_timing(video_path: Path, *, hard_limit: int = 1800) -> dict[str, Any]:
+    """Read actual container FPS, per-frame presentation timestamps (`pts_time`), and duration from a video file."""
+    ffprobe_bin = shutil.which("ffprobe")
+    if ffprobe_bin:
+        proc = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=r_frame_rate,avg_frame_rate,duration",
+                "-show_entries", "frame=best_effort_timestamp_time,pkt_pts_time",
+                "-of", "json",
+                str(video_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            try:
+                info = json.loads(proc.stdout)
+                streams = info.get("streams") or []
+                st0 = streams[0] if streams and isinstance(streams[0], dict) else {}
+                fps_avg = _parse_ffprobe_rate(st0.get("avg_frame_rate"))
+                fps_r = _parse_ffprobe_rate(st0.get("r_frame_rate"))
+                fps_det = fps_avg or fps_r
+                pts_list: list[float] = []
+                for fr_obj in (info.get("frames") or [])[:hard_limit]:
+                    if not isinstance(fr_obj, dict):
+                        continue
+                    ts_raw = fr_obj.get("best_effort_timestamp_time")
+                    if ts_raw in (None, "", "N/A"):
+                        ts_raw = fr_obj.get("pkt_pts_time")
+                    if ts_raw not in (None, "", "N/A"):
+                        pts_list.append(max(0.0, float(ts_raw)))
+                dur_raw = st0.get("duration")
+                dur_s = float(dur_raw) if dur_raw not in (None, "", "N/A") and float(dur_raw) > 0.0 else None
+                if fps_det is None and len(pts_list) >= 2 and pts_list[-1] > pts_list[0]:
+                    fps_det = float(len(pts_list) - 1) / float(pts_list[-1] - pts_list[0])
+                if fps_det is not None or pts_list:
+                    return {
+                        "source_fps": round(float(fps_det), 6) if fps_det else None,
+                        "frame_timestamps_s": pts_list if len(pts_list) >= 2 else None,
+                        "duration_s": round(float(dur_s), 6) if dur_s else None,
+                        "timing_source": "ffprobe",
+                    }
+            except Exception:
+                pass
+
+    try:
+        import cv2  # noqa: PLC0415
+
+        cap = cv2.VideoCapture(str(video_path))
+        try:
+            if not cap.isOpened():
+                return {}
+            fps_cv = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+            fps_valid = fps_cv if 0.5 <= fps_cv <= 240.0 else None
+            pos_s: list[float] = []
+            count = 0
+            while count < hard_limit:
+                msec = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
+                ok, bgr = cap.read()
+                if not ok or bgr is None:
+                    break
+                pos_s.append(max(0.0, msec / 1000.0))
+                count += 1
+            if count == 0:
+                return {}
+            # Use POS_MSEC timestamps if strictly increasing; otherwise construct exact constant-rate grid from `fps_valid`
+            has_real_pts = len(pos_s) >= 2 and all(pos_s[i + 1] > pos_s[i] + 1e-6 for i in range(len(pos_s) - 1))
+            if not has_real_pts and fps_valid:
+                pos_s = [float(i) / float(fps_valid) for i in range(count)]
+                has_real_pts = len(pos_s) >= 2
+            if fps_valid is None and has_real_pts and pos_s[-1] > pos_s[0]:
+                fps_valid = float(len(pos_s) - 1) / float(pos_s[-1] - pos_s[0])
+            dur_est = (
+                (pos_s[-1] + (pos_s[-1] - pos_s[0]) / float(max(1, len(pos_s) - 1)))
+                if has_real_pts and len(pos_s) >= 2
+                else ((float(count) / float(fps_valid)) if fps_valid else None)
+            )
+            if fps_valid or has_real_pts:
+                return {
+                    "source_fps": round(float(fps_valid), 6) if fps_valid else None,
+                    "frame_timestamps_s": pos_s if has_real_pts else None,
+                    "duration_s": round(float(dur_est), 6) if dur_est else None,
+                    "timing_source": "opencv_videocapture",
+                }
+        finally:
+            cap.release()
+    except ImportError:
+        pass
+    return {}
 
 
 def decode_video_file_frames_spanning(video_path: Path, max_frames: int | None = None, *, hard_limit: int = 1800) -> list[Image.Image]:
@@ -1625,6 +1788,8 @@ def collect_comfy_video_and_audio_outputs(
     view_fetcher: Any = None,
     prompt_graph: dict[str, dict[str, Any]] | None = None,
     bindings: dict[str, Any] | None = None,
+    source_fps: float | None = None,
+    backend_name: str = "",
 ) -> dict[str, Any]:
     """Deterministically select animation output node + paired soundtrack from ComfyUI `/history` (H3-02).
 
@@ -1792,6 +1957,7 @@ def collect_comfy_video_and_audio_outputs(
     raw_frames_dir.mkdir(parents=True, exist_ok=True)
     saved_frames: list[Path] = []
     downloaded_videos: dict[str, Path] = {}
+    probed_timing: dict[str, Any] = {}
 
     with tempfile.TemporaryDirectory() as td:
         tdir = Path(td)
@@ -1809,6 +1975,7 @@ def collect_comfy_video_and_audio_outputs(
             vpath = tdir / f"vid_{selected_frame_nid}{ext}"
             vpath.write_bytes(fetch_fn(vinfo))
             downloaded_videos[selected_frame_nid] = vpath
+            probed_timing = probe_video_stream_timing(vpath)
             decoded = decode_video_file_frames_spanning(vpath, max_frames=None)
             for idx, fr in enumerate(decoded):
                 fp = raw_frames_dir / f"f_{idx:04d}.png"
@@ -1832,12 +1999,45 @@ def collect_comfy_video_and_audio_outputs(
                     vpath_aud.write_bytes(fetch_fn(vinfo_a))
                 audio_meta = convert_or_demux_audio_to_pcm_wav(vpath_aud, audio_stage_path)
 
+    explicit_rate = (
+        float(source_fps)
+        if source_fps is not None
+        else (float(b_map["source_fps"]) if b_map.get("source_fps") is not None else None)
+    )
+    if selected_frame_kind == "video_stream":
+        resolved_fps = probed_timing.get("source_fps") or explicit_rate or b_map.get("inferred_graph_fps")
+        resolved_pts = probed_timing.get("frame_timestamps_s")
+        resolved_src_dur = probed_timing.get("duration_s")
+        timing_src = probed_timing.get("timing_source") or ("explicit_source_fps" if explicit_rate else "graph_fps")
+    else:
+        resolved_pts = None
+        resolved_src_dur = None
+        if explicit_rate is not None:
+            resolved_fps = explicit_rate
+            timing_src = "explicit_source_fps"
+        elif backend_name in ("minimax_h3", "ltx_video"):
+            resolved_fps = 24.0
+            timing_src = f"native_{backend_name}_24fps"
+        else:
+            resolved_fps = None
+            timing_src = "unspecified"
+            if sync_audio and audio_meta is not None and backend_name == "custom_workflow":
+                raise ValueError(
+                    "PNG-sequence custom workflow returned synchronized audio without an explicit source frame rate. "
+                    "Specify `source_fps` (e.g. `source_fps=30`, `--source-fps 30`, or `workflow_bindings.source_fps`) "
+                    "so audio retiming matches the sequence's true rate."
+                )
+
     return {
         "raw_files": saved_frames,
         "frames_count": len(saved_frames),
         "frame_source": selected_frame_kind,
         "selected_frame_node": selected_frame_nid,
         "selected_audio_node": selected_audio_nid,
+        "source_fps": float(resolved_fps) if resolved_fps is not None else None,
+        "source_frame_timestamps_s": resolved_pts,
+        "source_duration_s": float(resolved_src_dur) if resolved_src_dur is not None else None,
+        "timing_source": timing_src,
         "audio": audio_meta,
     }
 
@@ -1849,14 +2049,13 @@ def build_frame_audio_time_map(
     source_frame_indices: list[int],
     packed_fps: float,
     frame_multipliers: list[float] | None = None,
+    source_frame_timestamps_s: list[float] | None = None,
+    source_duration_s: float | None = None,
 ) -> dict[str, Any]:
     """Compute explicit per-frame `[src_start_s, src_end_s] -> [out_start_s, out_end_s]` mapping (H3-01).
 
-    Handles:
-    - Uniform & non-uniform frame subsampling (e.g. 39 @ 24fps -> 16 @ 12fps)
-    - Static leading/trailing frame trimming (`r_0 > 0` or `r_{M-1} < N_raw - 1`)
-    - Variable per-frame hold multipliers (`frame_durations`)
-    - Ping-pong / folded recovery return runs (forward source grain centered on each revisited frame)
+    Supports both true per-frame presentation timestamps (`source_frame_timestamps_s`, including VFR clips)
+    and constant `source_fps` (e.g. 24, 30, 60 FPS).
     """
     m_out = len(source_frame_indices)
     if m_out <= 0:
@@ -1864,60 +2063,79 @@ def build_frame_audio_time_map(
     n_raw = max(1, int(raw_frame_count), max(source_frame_indices) + 1)
     src_fps = max(1.0, float(source_fps or 24.0))
     out_fps = max(1.0, float(packed_fps or 12.0))
-    src_total_s = float(n_raw) / src_fps
+
+    # Build per-raw-frame `[f_start_s, f_end_s]` table from true container PTS when present, else `r / src_fps`
+    use_pts = (
+        isinstance(source_frame_timestamps_s, list)
+        and len(source_frame_timestamps_s) >= n_raw
+        and all(source_frame_timestamps_s[i + 1] >= source_frame_timestamps_s[i] for i in range(n_raw - 1))
+    )
+    if use_pts:
+        pts = [max(0.0, float(source_frame_timestamps_s[i])) for i in range(n_raw)]
+        last_dt = (pts[-1] - pts[-2]) if (n_raw >= 2 and pts[-1] > pts[-2] + 1e-6) else 0.0
+        if last_dt <= 0.0:
+            diffs = [pts[i + 1] - pts[i] for i in range(n_raw - 1) if pts[i + 1] > pts[i] + 1e-6]
+            last_dt = float(np.median(diffs)) if diffs else (1.0 / src_fps)
+        if source_duration_s is not None and float(source_duration_s) > pts[-1] + 1e-5:
+            src_total_s = float(source_duration_s)
+        else:
+            src_total_s = pts[-1] + last_dt
+        raw_starts = pts
+        raw_ends = [pts[i + 1] if i + 1 < n_raw else src_total_s for i in range(n_raw)]
+        if src_total_s > pts[0] and n_raw >= 1:
+            src_fps = round(float(n_raw) / float(src_total_s), 6)
+    else:
+        src_total_s = float(n_raw) / src_fps
+        raw_starts = [float(i) / src_fps for i in range(n_raw)]
+        raw_ends = [float(i + 1) / src_fps for i in range(n_raw)]
+
+    raw_centers = [0.5 * (raw_starts[i] + raw_ends[i]) for i in range(n_raw)]
 
     mults = [
         max(0.05, float(frame_multipliers[i])) if (frame_multipliers and i < len(frame_multipliers)) else 1.0
         for i in range(m_out)
     ]
 
-    # Split `0 .. m_out - 1` into maximal non-decreasing runs vs decreasing return runs (ping-pong / recovery fold)
     src_windows: list[tuple[float, float]] = [(0.0, src_total_s)] * m_out
     is_monotonic = all(source_frame_indices[i] <= source_frame_indices[i + 1] for i in range(m_out - 1))
 
     idx = 0
     while idx < m_out:
-        # Check if starting a non-decreasing forward run
         end_run = idx
         while end_run + 1 < m_out and source_frame_indices[end_run + 1] >= source_frame_indices[end_run]:
             end_run += 1
 
         if end_run > idx or idx == 0:
-            # Forward run `idx .. end_run`: partition `[r_start / src_fps, (r_end + 1) / src_fps]` at midpoints
             run_len = end_run - idx + 1
             r_first = max(0, min(n_raw - 1, int(source_frame_indices[idx])))
             r_last = max(r_first, min(n_raw - 1, int(source_frame_indices[end_run])))
             bounds = [0.0] * (run_len + 1)
-            bounds[0] = float(r_first) / src_fps
-            bounds[run_len] = float(r_last + 1) / src_fps
+            bounds[0] = raw_starts[r_first]
+            bounds[run_len] = raw_ends[r_last]
             for k in range(1, run_len):
-                rk_prev = int(source_frame_indices[idx + k - 1])
-                rk_cur = int(source_frame_indices[idx + k])
-                bounds[k] = (float(rk_prev + rk_cur) + 1.0) / (2.0 * src_fps)
-            # Enforce strictly non-decreasing bounds even when duplicate indices appear
+                rk_prev = max(0, min(n_raw - 1, int(source_frame_indices[idx + k - 1])))
+                rk_cur = max(0, min(n_raw - 1, int(source_frame_indices[idx + k])))
+                if rk_cur > rk_prev:
+                    bounds[k] = 0.5 * (raw_ends[rk_prev] + raw_starts[rk_cur])
+                else:
+                    bounds[k] = raw_centers[rk_cur]
             for k in range(1, run_len + 1):
                 if bounds[k] < bounds[k - 1]:
                     bounds[k] = bounds[k - 1]
             for k in range(run_len):
                 s0, s1 = bounds[k], bounds[k + 1]
                 if s1 - s0 < 1e-4:
-                    rc = float(source_frame_indices[idx + k])
-                    s0 = max(0.0, rc / src_fps)
-                    s1 = min(src_total_s, (rc + 1.0) / src_fps)
+                    rc = max(0, min(n_raw - 1, int(source_frame_indices[idx + k])))
+                    s0, s1 = raw_starts[rc], raw_ends[rc]
                 src_windows[idx + k] = (s0, s1)
             idx = end_run + 1
         else:
-            # Decreasing step (ping-pong / recovery fold): forward grain centered on `(r_i + 0.5) / src_fps`
             r_cur = max(0, min(n_raw - 1, int(source_frame_indices[idx])))
-            r_prev = int(source_frame_indices[idx - 1])
-            step_span = max(1.0, float(abs(r_prev - r_cur)))
-            center_s = (float(r_cur) + 0.5) / src_fps
-            half_w = 0.5 * step_span / src_fps
+            r_prev = max(0, min(n_raw - 1, int(source_frame_indices[idx - 1])))
+            center_s = raw_centers[r_cur]
+            half_w = max(0.5 * (raw_ends[r_cur] - raw_starts[r_cur]), 0.5 * abs(raw_centers[r_prev] - center_s))
             s0 = max(0.0, center_s - half_w)
             s1 = min(src_total_s, center_s + half_w)
-            if s1 - s0 < 1.0 / src_fps:
-                s0 = max(0.0, float(r_cur) / src_fps)
-                s1 = min(src_total_s, float(r_cur + 1) / src_fps)
             src_windows[idx] = (s0, s1)
             idx += 1
 
@@ -2150,7 +2368,11 @@ def join_chained_segment_audios(
     max_ch = 2
     loaded: list[tuple[np.ndarray | None, int, float]] = []
     for seg in segments:
-        src_fps = float((seg.get("adapter_meta") or {}).get("source_fps") or default_source_fps)
+        src_fps = float(
+            seg.get("resolved_source_fps")
+            or (seg.get("adapter_meta") or {}).get("source_fps")
+            or default_source_fps
+        )
         n_seg_raw = len(seg.get("raw_files") or [])
         wav_p = Path(seg["synced_audio_stage"]) if seg.get("synced_audio_stage") else None
         if wav_p and wav_p.is_file():
@@ -2199,6 +2421,7 @@ def join_chained_segment_audios(
         "channels": max_ch,
         "samples": int(merged.shape[0]),
         "duration_s": round(float(merged.shape[0]) / float(eff_sr), 4),
+        "source_fps": loaded[0][2] if loaded else default_source_fps,
         "peak_dbfs": round(audio_post.linear_to_db(peak), 2),
         "rms_dbfs": round(audio_post.linear_to_db(rms), 2),
     }
@@ -2217,10 +2440,12 @@ def attach_synced_audio_to_animation(
     backend_name: str,
     project_id: str = "",
     output_root: Path | None = None,
-    source_fps: float = 24.0,
+    source_fps: float | None = None,
     raw_frame_count: int | None = None,
     source_frame_indices: list[int] | None = None,
     frame_multipliers: list[float] | None = None,
+    source_frame_timestamps_s: list[float] | None = None,
+    source_duration_s: float | None = None,
 ) -> dict[str, Any]:
     """Retime source `.wav` onto the packed sprite sheet's exact time axis (H3-01), save Audio Kit & Timeline."""
     job_out_dir = Path(job_out_dir).resolve()
@@ -2245,7 +2470,15 @@ def attach_synced_audio_to_animation(
     eff_frame_count = int(anim_doc.get("frameCount") or frame_count or 16)
     src_arr, src_sr = audio_post.read_wav(src_wav_path)
     src_dur_actual = float(src_arr.shape[0]) / float(max(1, src_sr))
-    eff_src_fps = float(source_fps or 24.0)
+    if source_fps is None and not source_frame_timestamps_s:
+        if backend_name not in ("minimax_h3", "ltx_video"):
+            raise ValueError(
+                "attach_synced_audio_to_animation requires explicit `source_fps` or `source_frame_timestamps_s` "
+                "for custom PNG-sequence workflows."
+            )
+        eff_src_fps = 24.0
+    else:
+        eff_src_fps = float(source_fps or 24.0)
 
     eff_raw_count = (
         int(raw_frame_count)
@@ -2299,6 +2532,8 @@ def attach_synced_audio_to_animation(
         source_frame_indices=eff_src_indices,
         packed_fps=eff_fps,
         frame_multipliers=eff_mults,
+        source_frame_timestamps_s=source_frame_timestamps_s,
+        source_duration_s=source_duration_s,
     )
     retimed_arr = retime_audio_to_animation_map(src_arr, src_sr, time_map)
 

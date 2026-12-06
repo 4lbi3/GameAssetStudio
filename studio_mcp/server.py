@@ -535,6 +535,7 @@ TOOLS: list[dict[str, Any]] = [
                 "custom_workflow": {"type": "object", "description": "Optional inline ComfyUI Export (API) workflow JSON object."},
                 "workflow_bindings": {"type": "object", "description": "Optional explicit node ID overrides ({start_image_node, end_image_node, prompt_node, negative_node})."},
                 "video_model_overrides": {"type": "object", "description": "Optional checkpoint/VAE/CLIP filename overrides ({unet_name, clip_name, video_vae_name, audio_vae_name})."},
+                "source_fps": {"type": "number", "minimum": 1, "maximum": 240, "description": "Optional explicit source frame rate for custom PNG-sequence workflows with synced audio (video containers auto-detect FPS and timestamps)."},
                 "sync_audio": {"type": "boolean", "default": True, "description": "Automatically attach synchronized stereo audio (e.g. MiniMax H3) onto the animation timeline at frame 0."},
             },
             "required": ["source_job_id", "source_file"],
@@ -590,6 +591,7 @@ TOOLS: list[dict[str, Any]] = [
                             "custom_workflow": {"type": "object"},
                             "workflow_bindings": {"type": "object"},
                             "video_model_overrides": {"type": "object"},
+                            "source_fps": {"type": "number", "minimum": 1, "maximum": 240},
                             "sync_audio": {"type": "boolean"},
                         },
                         "required": ["source_job_id", "source_file"],
@@ -615,6 +617,7 @@ TOOLS: list[dict[str, Any]] = [
                 "custom_workflow": {"type": "object"},
                 "workflow_bindings": {"type": "object"},
                 "video_model_overrides": {"type": "object"},
+                "source_fps": {"type": "number", "minimum": 1, "maximum": 240},
                 "sync_audio": {"type": "boolean"},
             },
             "required": ["items"],
@@ -3159,6 +3162,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             payload["workflowBindings"] = dict(args["workflow_bindings"])
         if isinstance(args.get("video_model_overrides"), dict):
             payload["videoModelOverrides"] = dict(args["video_model_overrides"])
+        if args.get("source_fps") is not None:
+            payload["sourceFps"] = float(args["source_fps"])
         if "sync_audio" in args and args["sync_audio"] is not None:
             payload["syncAudio"] = bool(args["sync_audio"])
         return _http_json("/api/run/animate", method="POST", body=payload)
@@ -3212,6 +3217,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 entry["workflowBindings"] = dict(it["workflow_bindings"])
             if isinstance(it.get("video_model_overrides"), dict):
                 entry["videoModelOverrides"] = dict(it["video_model_overrides"])
+            if it.get("source_fps") is not None:
+                entry["sourceFps"] = float(it["source_fps"])
             if "sync_audio" in it and it["sync_audio"] is not None:
                 entry["syncAudio"] = bool(it["sync_audio"])
             items_out.append(entry)
@@ -3253,6 +3260,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             payload["workflowBindings"] = dict(args["workflow_bindings"])
         if isinstance(args.get("video_model_overrides"), dict):
             payload["videoModelOverrides"] = dict(args["video_model_overrides"])
+        if args.get("source_fps") is not None:
+            payload["sourceFps"] = float(args["source_fps"])
         if "sync_audio" in args and args["sync_audio"] is not None:
             payload["syncAudio"] = bool(args["sync_audio"])
         return _http_json("/api/run/animate/batch", method="POST", body=payload)
