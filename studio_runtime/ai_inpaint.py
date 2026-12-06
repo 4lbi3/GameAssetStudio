@@ -1371,6 +1371,7 @@ def apply_staged_edit(
             if ttype == "job_animation" and ctx.get("board_path"):
                 _save_png_atomic(refinement._build_frames_board(updated_frames), ctx["board_path"])
             frames_subdir = None
+            anim_stem = ""
             if ttype == "job_animation" and ctx["anim_json_path"].name.endswith("_animation.json"):
                 anim_stem = ctx["anim_json_path"].name[:-len("_animation.json")]
                 frames_subdir = ctx["root_dir"] / f"{anim_stem}_frames"
@@ -1382,10 +1383,13 @@ def apply_staged_edit(
                 tick_rate=int(seq_meta.get("tickRate") or 60),
                 gif_frames=gif_frames if ttype == "job_animation" else None,
                 frames_dir=frames_subdir,
+                updated_frames=updated_frames,
             )
             if frames_subdir is not None and frames_subdir.is_dir():
                 for idx_u, uf in enumerate(updated_frames):
                     _save_png_atomic(uf, frames_subdir / f"frame_{idx_u:03d}.png")
+            if ttype == "job_animation" and anim_stem:
+                refinement._invalidate_stale_anim_review_media(ctx["root_dir"], anim_stem)
             gif_frames[0].save(
                 ctx["gif_path"],
                 save_all=True,

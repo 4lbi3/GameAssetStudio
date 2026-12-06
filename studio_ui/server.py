@@ -8649,12 +8649,19 @@ def build_app(state: StudioState) -> web.Application:
     async def api_workbench_undo(req: web.Request) -> web.Response:
         body = await _read_json_dict(req)
         target = body.get("target") if isinstance(body.get("target"), dict) else body
+        compact = bool(body.get("compact", False))
+        inc_img = (
+            bool(body.get("includeImage") if "includeImage" in body else body.get("include_image"))
+            if ("includeImage" in body or "include_image" in body)
+            else (not compact)
+        )
         def _do_undo() -> dict[str, Any]:
             with resource_locks.resource_lock(_workbench_lock_key(target)):
                 return version_history.undo_target(
                     _workbench_roots(),
                     target,
                     qa_runner=_workbench_qa_runner,
+                    include_images=inc_img,
                 )
         try:
             res = await asyncio.to_thread(_do_undo)
@@ -8669,12 +8676,19 @@ def build_app(state: StudioState) -> web.Application:
     async def api_workbench_redo(req: web.Request) -> web.Response:
         body = await _read_json_dict(req)
         target = body.get("target") if isinstance(body.get("target"), dict) else body
+        compact = bool(body.get("compact", False))
+        inc_img = (
+            bool(body.get("includeImage") if "includeImage" in body else body.get("include_image"))
+            if ("includeImage" in body or "include_image" in body)
+            else (not compact)
+        )
         def _do_redo() -> dict[str, Any]:
             with resource_locks.resource_lock(_workbench_lock_key(target)):
                 return version_history.redo_target(
                     _workbench_roots(),
                     target,
                     qa_runner=_workbench_qa_runner,
+                    include_images=inc_img,
                 )
         try:
             res = await asyncio.to_thread(_do_redo)
@@ -8692,6 +8706,12 @@ def build_app(state: StudioState) -> web.Application:
         vid = str(body.get("versionId") or body.get("version_id") or "").strip()
         if not vid:
             raise web.HTTPBadRequest(text="version_id is required")
+        compact = bool(body.get("compact", False))
+        inc_img = (
+            bool(body.get("includeImage") if "includeImage" in body else body.get("include_image"))
+            if ("includeImage" in body or "include_image" in body)
+            else (not compact)
+        )
         def _do_restore_ver() -> dict[str, Any]:
             with resource_locks.resource_lock(_workbench_lock_key(target)):
                 return version_history.restore_version(
@@ -8699,6 +8719,7 @@ def build_app(state: StudioState) -> web.Application:
                     target,
                     vid,
                     qa_runner=_workbench_qa_runner,
+                    include_images=inc_img,
                 )
         try:
             res = await asyncio.to_thread(_do_restore_ver)

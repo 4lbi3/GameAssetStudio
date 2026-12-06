@@ -17,11 +17,12 @@ from PIL import Image, ImageFilter, UnidentifiedImageError
 from scipy import ndimage
 
 try:
-    from studio_runtime import birefnet_cutout, directional_character, refinement, ui_kit, version_history, vfx_kit, world_kit
+    from studio_runtime import birefnet_cutout, directional_character, refinement, resource_locks, ui_kit, version_history, vfx_kit, world_kit
 except ImportError:
     import birefnet_cutout  # type: ignore[no-redef]
     import directional_character  # type: ignore[no-redef]
     import refinement  # type: ignore[no-redef]
+    import resource_locks  # type: ignore[no-redef]
     import ui_kit  # type: ignore[no-redef]
     import version_history  # type: ignore[no-redef]
     import vfx_kit  # type: ignore[no-redef]
@@ -1223,253 +1224,320 @@ def apply_pixel_edit_to_target(
         or payload.get("operation_id")
         or ""
     ).strip()
-    if not preview_only and eff_op_id:
-        replay = refinement._check_op_receipt(ctx["backup_dir"], eff_op_id)
-        if replay is not None:
-            return replay
-    raw_rbox = payload.get("regionBox") if "regionBox" in payload else payload.get("region_box")
-    if raw_rbox is None and isinstance(payload.get("ops"), dict):
-        raw_rbox = payload["ops"].get("regionBox") if "regionBox" in payload["ops"] else payload["ops"].get("region_box")
-    region_box = refinement._normalize_region_box(raw_rbox)
-    ttype = ctx["target_type"]
     frame_idx = max(0, int(payload.get("frameIndex") if "frameIndex" in payload else payload.get("frame_index", 0)))
-    apply_all_frames = bool(payload.get("applyAllFrames") if "applyAllFrames" in payload else payload.get("apply_all_frames", False))
-    canvas_b64 = str(payload.get("canvasPngB64") or payload.get("canvas_png_b64") or "").strip()
-    raw_ops = payload.get("ops")
-    if raw_ops is not None and not isinstance(raw_ops, dict):
-        raise ValueError("Field 'ops' must be a JSON object")
-    ops = raw_ops if isinstance(raw_ops, dict) else {}
-    if not preview_only and not canvas_b64 and not ops:
-        raise ValueError("No pixel edits provided; supply 'canvas_png_b64', 'canvas_file_path', or non-empty 'ops'.")
+    with resource_locks.resource_lock(f"workbench:{ctx['backup_dir']}"):
+        if not preview_only and eff_op_id:
+            replay = refinement._recover_or_replay_operation(
+                roots,
+                ctx,
+                target,
+                eff_op_id,
+                include_images=include_images,
+                frame_index=frame_idx,
+                qa_runner=qa_runner,
+            )
+            if replay is not None:
+                return replay
+        raw_rbox = payload.get("regionBox") if "regionBox" in payload else payload.get("region_box")
+        if raw_rbox is None and isinstance(payload.get("ops"), dict):
+            raw_rbox = payload["ops"].get("regionBox") if "regionBox" in payload["ops"] else payload["ops"].get("region_box")
+        region_box = refinement._normalize_region_box(raw_rbox)
+        ttype = ctx["target_type"]
+        apply_all_frames = bool(payload.get("applyAllFrames") if "applyAllFrames" in payload else payload.get("apply_all_frames", False))
+        canvas_b64 = str(payload.get("canvasPngB64") or payload.get("canvas_png_b64") or "").strip()
+        raw_ops = payload.get("ops")
+        if raw_ops is not None and not isinstance(raw_ops, dict):
+            raise ValueError("Field 'ops' must be a JSON object")
+        ops = raw_ops if isinstance(raw_ops, dict) else {}
+        if not preview_only and not canvas_b64 and not ops:
+            raise ValueError("No pixel edits provided; supply 'canvas_png_b64', 'canvas_file_path', or non-empty 'ops'.")
 
-    # Read current target image(s)
-    if ttype in ("job_still", "world_component", "ui_component", "directional_direction"):
-        with Image.open(ctx["image_path"]) as im:
-            cur_im = im.convert("RGBA")
-        frames_all = [cur_im]
-        seq_meta: dict[str, Any] = {}
-        fidx = 0
-    else:
-        if ttype in ("job_animation", "directional_clip"):
-            frames_all, seq_meta = refinement._extract_job_anim_frames(ctx["sheet_path"], ctx.get("anim_json_path"))
+        # Read current target image(s)
+        if ttype in ("job_still", "world_component", "ui_component", "directional_direction"):
+            with Image.open(ctx["image_path"]) as im:
+                cur_im = im.convert("RGBA")
+            frames_all = [cur_im]
+            seq_meta: dict[str, Any] = {}
+            fidx = 0
         else:
-            kit = ctx["kit"]
-            frames_all = []
-            for rel in kit.get("frame_files", []):
-                with Image.open(Path(ctx["root_dir"]) / rel) as fim:
-                    frames_all.append(fim.convert("RGBA"))
-            seq_meta = {"fps": int(kit.get("fps") or 12), "loop": bool(kit.get("loop", True))}
-        fidx = max(0, min(len(frames_all) - 1, frame_idx))
-        cur_im = frames_all[fidx]
+            if ttype in ("job_animation", "directional_clip"):
+                frames_all, seq_meta = refinement._extract_job_anim_frames(ctx["sheet_path"], ctx.get("anim_json_path"))
+            else:
+                kit = ctx["kit"]
+                frames_all = []
+                for rel in kit.get("frame_files", []):
+                    with Image.open(Path(ctx["root_dir"]) / rel) as fim:
+                        frames_all.append(fim.convert("RGBA"))
+                seq_meta = {"fps": int(kit.get("fps") or 12), "loop": bool(kit.get("loop", True))}
+            fidx = max(0, min(len(frames_all) - 1, frame_idx))
+            cur_im = frames_all[fidx]
 
-    labels: list[str] = []
-    if canvas_b64:
-        edited_im = _decode_png_b64(canvas_b64)
-        if edited_im.size != cur_im.size:
-            edited_im = edited_im.resize(cur_im.size, Image.Resampling.NEAREST)
-        labels.append("canvas paint")
-        if ops:
-            edited_im, extra_lbls = apply_pixel_ops_to_image(edited_im, ops)
-            labels.extend(extra_lbls)
-        updated_frames = [edited_im if i == fidx else fr for i, fr in enumerate(frames_all)]
-    else:
-        if apply_all_frames and len(frames_all) > 1:
-            updated_frames = []
-            for idx_u, fr_u in enumerate(frames_all):
-                ed_u, extra_lbls = apply_pixel_ops_to_image(fr_u, ops)
-                if idx_u == 0:
-                    labels.extend(extra_lbls)
-                updated_frames.append(ed_u)
-            edited_im = updated_frames[fidx]
-        else:
-            edited_im, labels = apply_pixel_ops_to_image(cur_im, ops)
+        labels: list[str] = []
+        if canvas_b64:
+            edited_im = _decode_png_b64(canvas_b64)
+            if edited_im.size != cur_im.size:
+                edited_im = edited_im.resize(cur_im.size, Image.Resampling.NEAREST)
+            labels.append("canvas paint")
+            if ops:
+                edited_im, extra_lbls = apply_pixel_ops_to_image(edited_im, ops)
+                labels.extend(extra_lbls)
             updated_frames = [edited_im if i == fidx else fr for i, fr in enumerate(frames_all)]
+        else:
+            if apply_all_frames and len(frames_all) > 1:
+                updated_frames = []
+                for idx_u, fr_u in enumerate(frames_all):
+                    ed_u, extra_lbls = apply_pixel_ops_to_image(fr_u, ops)
+                    if idx_u == 0:
+                        labels.extend(extra_lbls)
+                    updated_frames.append(ed_u)
+                edited_im = updated_frames[fidx]
+            else:
+                edited_im, labels = apply_pixel_ops_to_image(cur_im, ops)
+                updated_frames = [edited_im if i == fidx else fr for i, fr in enumerate(frames_all)]
 
-    if region_box:
-        updated_frames = [
-            refinement._enforce_region_box(orig_fr, ed_fr, region_box)
-            for orig_fr, ed_fr in zip(frames_all, updated_frames)
-        ]
-        edited_im = updated_frames[fidx]
+        if region_box:
+            updated_frames = [
+                refinement._enforce_region_box(orig_fr, ed_fr, region_box)
+                for orig_fr, ed_fr in zip(frames_all, updated_frames)
+            ]
+            edited_im = updated_frames[fidx]
 
-    diff_metrics = refinement._compute_pixel_diff_metrics(cur_im, edited_im, region_box)
-    pal_after = extract_palette(edited_im)
-    if preview_only:
-        return {
-            "ok": True,
-            "preview_only": True,
-            "width": edited_im.width,
-            "height": edited_im.height,
+        diff_metrics = refinement._compute_pixel_diff_metrics(cur_im, edited_im, region_box)
+        pal_after = extract_palette(edited_im)
+        if preview_only:
+            return {
+                "ok": True,
+                "preview_only": True,
+                "width": edited_im.width,
+                "height": edited_im.height,
+                "frame_index": fidx,
+                "original_png_b64": _encode_png_b64(cur_im),
+                "preview_png_b64": _encode_png_b64(edited_im),
+                "palette": pal_after,
+                "labels": labels,
+            }
+
+        refinement._ensure_backup(ctx)
+        hist_before = version_history.ensure_initial_version(ctx)
+        pre_cursor = int(hist_before.get("cursor", 0))
+        pre_rgba_sha = refinement._primary_live_rgba_sha256(ctx)
+        now = _now_iso()
+        bdir = ctx["backup_dir"]
+        lbl = f"Pixel Edit ({', '.join(labels[:3])})" if labels else "Pixel Edit"
+        base_version_details: dict[str, Any] = {
             "frame_index": fidx,
-            "original_png_b64": _encode_png_b64(cur_im),
-            "preview_png_b64": _encode_png_b64(edited_im),
-            "palette": pal_after,
+            "apply_all_frames": apply_all_frames,
             "labels": labels,
         }
+        base_receipt_meta: dict[str, Any] = {
+            "applied_pixel_edit": True,
+            "approval_reset": True,
+            "review_state": "pending",
+            "palette": pal_after,
+            "diff_metrics": diff_metrics,
+        }
 
-    refinement._ensure_backup(ctx)
-    version_history.ensure_initial_version(ctx)
-    now = _now_iso()
-    bdir = ctx["backup_dir"]
-
-    mirrored_targets: list[str] = []
-    if ttype in ("job_still", "world_component", "ui_component", "directional_direction"):
-        _save_png_atomic(edited_im, ctx["image_path"])
-        _save_png_atomic(edited_im, bdir / f"_inpaint_base_{ctx['image_path'].name}")
-        refinement.reset_visual_refinement_ops_keep_pivot(roots, ctx, now)
-        refinement._invalidate_stale_materials(ctx)
-        version_history.reset_target_approval(ctx, "pixel_edit", now, updated_by="system:pixel_editor")
-        if ttype == "job_still":
-            if qa_runner:
-                qa_runner(ctx["root_dir"])
-        elif ttype == "world_component":
-            kdir, kit = ctx["root_dir"], ctx["kit"]
-            if ctx["item_id"] in ("tile_primary", "tile_secondary"):
-                refinement._rebuild_world_derived_atlas(kdir, kit)
-            kit["updated_at"] = now
-            world_kit.run_world_kit_qa(kdir, kit)
-            world_kit.save_world_kit_raw(roots["worlds_root"], kit)
-            world_kit.write_world_manifest(kdir, kit)
-        elif ttype == "ui_component":
-            kdir, kit = ctx["root_dir"], ctx["kit"]
-            kit["updated_at"] = now
-            ui_kit.run_ui_kit_qa(kdir, kit)
-            ui_kit.save_ui_kit_raw(roots["ui_kits_root"], kit)
-            ui_kit.write_kit_manifest(kdir, kit)
-        else:
-            kdir, kit = ctx["root_dir"], ctx["kit"]
-            mirrored_targets = directional_character.propagate_auto_mirror_direction(kdir, kit, ctx["item_id"], edited_im)
-            dir_imgs: dict[str, Image.Image] = {}
-            for d in kit.get("directions", []):
-                dp = kdir / d["file"]
-                if dp.is_file():
-                    with Image.open(dp) as dim:
-                        dir_imgs[d["direction"]] = dim.convert("RGBA")
-            if dir_imgs:
-                strip = directional_character.build_turnaround_sheet(dir_imgs, kit["directions_list"], int(kit.get("cell_size") or 256))
-                _save_png_atomic(strip, kdir / str(kit.get("turnaround_sheet_file") or "assets/turnaround_sheet.png"))
-            kit["updated_at"] = now
-            directional_character.run_directional_character_qa(kdir, kit)
-            directional_character.save_directional_kit_raw(roots["dir_kits_root"], kit)
-            directional_character.write_directional_manifest(kdir, kit)
-    elif ttype in ("job_animation", "directional_clip"):
-        fps_val = int(seq_meta.get("fps") or 12)
-        loop_val = bool(seq_meta.get("loop", True))
-        cols_limit = 4 if ttype == "directional_clip" else max(1, len(updated_frames))
-        gif_bg = (27, 30, 36) if ttype == "directional_clip" else (14, 18, 24)
-        sheet, gif_frames, cols, rows, fmeta = refinement._pack_sheet_and_gif(
-            updated_frames, fps=fps_val, loop=loop_val, cols_limit=cols_limit, gif_bg=gif_bg
-        )
-        _save_png_atomic(sheet, ctx["sheet_path"])
-        if ttype == "job_animation" and ctx.get("board_path"):
-            _save_png_atomic(refinement._build_frames_board(updated_frames), ctx["board_path"])
-        frames_subdir = None
-        anim_stem = ""
-        if ttype == "job_animation" and ctx["anim_json_path"].name.endswith("_animation.json"):
-            anim_stem = ctx["anim_json_path"].name[:-len("_animation.json")]
-            frames_subdir = ctx["root_dir"] / f"{anim_stem}_frames"
-        merged_fmeta, gif_durs = refinement._merge_preserved_frame_meta(
-            fmeta,
-            seq_meta.get("frames") or [],
-            list(range(len(updated_frames))),
-            fps_val=float(fps_val),
-            tick_rate=int(seq_meta.get("tickRate") or 60),
-            gif_frames=gif_frames if ttype == "job_animation" else None,
-            frames_dir=frames_subdir,
-            updated_frames=updated_frames,
-        )
-        if frames_subdir is not None and frames_subdir.is_dir():
-            for idx_u, uf in enumerate(updated_frames):
-                _save_png_atomic(uf, frames_subdir / f"frame_{idx_u:03d}.png")
-        if ttype == "job_animation" and anim_stem:
-            refinement._invalidate_stale_anim_review_media(ctx["root_dir"], anim_stem)
-        gif_frames[0].save(
-            ctx["gif_path"],
-            save_all=True,
-            append_images=gif_frames[1:] if len(gif_frames) > 1 else [],
-            duration=gif_durs if len(gif_durs) == len(gif_frames) else max(16, int(round(1000.0 / fps_val))),
-            loop=0 if loop_val else 1,
-        )
-        new_meta = {**seq_meta, "columns": cols, "rows": rows, "frameCount": len(updated_frames), "fps": fps_val, "loop": loop_val, "frames": merged_fmeta}
-        _write_json_atomic(ctx["anim_json_path"], new_meta)
-        _save_png_atomic(sheet, bdir / f"_inpaint_base_{ctx['sheet_path'].name}")
-        _write_json_atomic(bdir / f"_inpaint_base_{ctx['anim_json_path'].name}", new_meta)
-        refinement.reset_visual_refinement_ops_keep_pivot(roots, ctx, now)
-        refinement._invalidate_stale_materials(ctx)
-        version_history.reset_target_approval(ctx, "pixel_edit", now, updated_by="system:pixel_editor")
-        if ttype == "job_animation":
-            if qa_runner:
-                qa_runner(ctx["root_dir"])
-        else:
-            kdir, kit = ctx["root_dir"], ctx["kit"]
-            mirrored_targets = directional_character.propagate_auto_mirror_clip(
-                kdir,
-                kit,
-                ctx["item_id"],
-                updated_frames,
-                fps=fps_val,
-                loop=loop_val,
-                seq_meta=seq_meta,
-                pack_fn=refinement._pack_sheet_and_gif,
-                cols_limit=cols_limit,
-                gif_bg=gif_bg,
+        mirrored_targets: list[str] = []
+        if ttype in ("job_still", "world_component", "ui_component", "directional_direction"):
+            if eff_op_id:
+                refinement._begin_op_journal(
+                    bdir,
+                    eff_op_id,
+                    action="pixel_edit",
+                    label=lbl,
+                    pre_cursor=pre_cursor,
+                    pre_rgba_sha256=pre_rgba_sha,
+                    expected_rgba_sha256=refinement._hash_rgba_image(edited_im),
+                    frame_index=fidx,
+                    version_details=base_version_details,
+                    receipt_meta=base_receipt_meta,
+                )
+            _save_png_atomic(edited_im, bdir / f"_inpaint_base_{ctx['image_path'].name}")
+            _save_png_atomic(edited_im, ctx["image_path"])
+            refinement.reset_visual_refinement_ops_keep_pivot(roots, ctx, now)
+            refinement._invalidate_stale_materials(ctx)
+            version_history.reset_target_approval(ctx, "pixel_edit", now, updated_by="system:pixel_editor")
+            if ttype == "job_still":
+                if qa_runner:
+                    qa_runner(ctx["root_dir"])
+            elif ttype == "world_component":
+                kdir, kit = ctx["root_dir"], ctx["kit"]
+                if ctx["item_id"] in ("tile_primary", "tile_secondary"):
+                    refinement._rebuild_world_derived_atlas(kdir, kit)
+                kit["updated_at"] = now
+                world_kit.run_world_kit_qa(kdir, kit)
+                world_kit.save_world_kit_raw(roots["worlds_root"], kit)
+                world_kit.write_world_manifest(kdir, kit)
+            elif ttype == "ui_component":
+                kdir, kit = ctx["root_dir"], ctx["kit"]
+                kit["updated_at"] = now
+                ui_kit.run_ui_kit_qa(kdir, kit)
+                ui_kit.save_ui_kit_raw(roots["ui_kits_root"], kit)
+                ui_kit.write_kit_manifest(kdir, kit)
+            else:
+                kdir, kit = ctx["root_dir"], ctx["kit"]
+                mirrored_targets = directional_character.propagate_auto_mirror_direction(kdir, kit, ctx["item_id"], edited_im)
+                dir_imgs: dict[str, Image.Image] = {}
+                for d in kit.get("directions", []):
+                    dp = kdir / d["file"]
+                    if dp.is_file():
+                        with Image.open(dp) as dim:
+                            dir_imgs[d["direction"]] = dim.convert("RGBA")
+                if dir_imgs:
+                    strip = directional_character.build_turnaround_sheet(dir_imgs, kit["directions_list"], int(kit.get("cell_size") or 256))
+                    _save_png_atomic(strip, kdir / str(kit.get("turnaround_sheet_file") or "assets/turnaround_sheet.png"))
+                kit["updated_at"] = now
+                directional_character.run_directional_character_qa(kdir, kit)
+                directional_character.save_directional_kit_raw(roots["dir_kits_root"], kit)
+                directional_character.write_directional_manifest(kdir, kit)
+        elif ttype in ("job_animation", "directional_clip"):
+            fps_val = int(seq_meta.get("fps") or 12)
+            loop_val = bool(seq_meta.get("loop", True))
+            cols_limit = 4 if ttype == "directional_clip" else max(1, len(updated_frames))
+            gif_bg = (27, 30, 36) if ttype == "directional_clip" else (14, 18, 24)
+            sheet, gif_frames, cols, rows, fmeta = refinement._pack_sheet_and_gif(
+                updated_frames, fps=fps_val, loop=loop_val, cols_limit=cols_limit, gif_bg=gif_bg
             )
+            if eff_op_id:
+                refinement._begin_op_journal(
+                    bdir,
+                    eff_op_id,
+                    action="pixel_edit",
+                    label=lbl,
+                    pre_cursor=pre_cursor,
+                    pre_rgba_sha256=pre_rgba_sha,
+                    expected_rgba_sha256=refinement._hash_rgba_image(sheet),
+                    frame_index=fidx,
+                    version_details=base_version_details,
+                    receipt_meta=base_receipt_meta,
+                )
+            if ttype == "job_animation" and ctx.get("board_path"):
+                _save_png_atomic(refinement._build_frames_board(updated_frames), ctx["board_path"])
+            frames_subdir = None
+            anim_stem = ""
+            if ttype == "job_animation" and ctx["anim_json_path"].name.endswith("_animation.json"):
+                anim_stem = ctx["anim_json_path"].name[:-len("_animation.json")]
+                frames_subdir = ctx["root_dir"] / f"{anim_stem}_frames"
+            merged_fmeta, gif_durs = refinement._merge_preserved_frame_meta(
+                fmeta,
+                seq_meta.get("frames") or [],
+                list(range(len(updated_frames))),
+                fps_val=float(fps_val),
+                tick_rate=int(seq_meta.get("tickRate") or 60),
+                gif_frames=gif_frames if ttype == "job_animation" else None,
+                frames_dir=frames_subdir,
+                updated_frames=updated_frames,
+            )
+            if frames_subdir is not None and frames_subdir.is_dir():
+                for idx_u, uf in enumerate(updated_frames):
+                    _save_png_atomic(uf, frames_subdir / f"frame_{idx_u:03d}.png")
+            if ttype == "job_animation" and anim_stem:
+                refinement._invalidate_stale_anim_review_media(ctx["root_dir"], anim_stem)
+            gif_frames[0].save(
+                ctx["gif_path"],
+                save_all=True,
+                append_images=gif_frames[1:] if len(gif_frames) > 1 else [],
+                duration=gif_durs if len(gif_durs) == len(gif_frames) else max(16, int(round(1000.0 / fps_val))),
+                loop=0 if loop_val else 1,
+            )
+            new_meta = {**seq_meta, "columns": cols, "rows": rows, "frameCount": len(updated_frames), "fps": fps_val, "loop": loop_val, "frames": merged_fmeta}
+            _write_json_atomic(ctx["anim_json_path"], new_meta)
+            _save_png_atomic(sheet, bdir / f"_inpaint_base_{ctx['sheet_path'].name}")
+            _write_json_atomic(bdir / f"_inpaint_base_{ctx['anim_json_path'].name}", new_meta)
+            # Save sheet_path last as primary commit marker after frames, board, GIF, and metadata are persisted
+            _save_png_atomic(sheet, ctx["sheet_path"])
+            refinement.reset_visual_refinement_ops_keep_pivot(roots, ctx, now)
+            refinement._invalidate_stale_materials(ctx)
+            version_history.reset_target_approval(ctx, "pixel_edit", now, updated_by="system:pixel_editor")
+            if ttype == "job_animation":
+                if qa_runner:
+                    qa_runner(ctx["root_dir"])
+            else:
+                kdir, kit = ctx["root_dir"], ctx["kit"]
+                mirrored_targets = directional_character.propagate_auto_mirror_clip(
+                    kdir,
+                    kit,
+                    ctx["item_id"],
+                    updated_frames,
+                    fps=fps_val,
+                    loop=loop_val,
+                    seq_meta=seq_meta,
+                    pack_fn=refinement._pack_sheet_and_gif,
+                    cols_limit=cols_limit,
+                    gif_bg=gif_bg,
+                )
+                kit["updated_at"] = now
+                directional_character.run_directional_character_qa(kdir, kit)
+                directional_character.save_directional_kit_raw(roots["dir_kits_root"], kit)
+                directional_character.write_directional_manifest(kdir, kit)
+        else:
+            # vfx_kit
+            kdir, kit = ctx["root_dir"], ctx["kit"]
+            fps_val = int(seq_meta.get("fps") or kit["fps"])
+            loop_val = bool(seq_meta.get("loop", kit["loop"]))
+            cols_target, _ = vfx_kit._vfx_grid_dims(len(updated_frames), str(kit.get("atlas_layout") or "strip"))
+            sheet, gif_frames, cols, rows, _ = refinement._pack_sheet_and_gif(
+                updated_frames, fps=fps_val, loop=loop_val, cols_limit=cols_target, gif_bg=(10, 13, 18)
+            )
+            if eff_op_id:
+                refinement._begin_op_journal(
+                    bdir,
+                    eff_op_id,
+                    action="pixel_edit",
+                    label=lbl,
+                    pre_cursor=pre_cursor,
+                    pre_rgba_sha256=pre_rgba_sha,
+                    expected_rgba_sha256=refinement._hash_rgba_image(sheet),
+                    frame_index=fidx,
+                    version_details=base_version_details,
+                    receipt_meta=base_receipt_meta,
+                )
+            kit["cols"] = int(cols)
+            kit["rows"] = int(rows)
+            for idx_u, fr_u in enumerate(updated_frames):
+                _save_png_atomic(fr_u, kdir / kit["frame_files"][idx_u])
+                _save_png_atomic(fr_u, bdir / f"_inpaint_base_{Path(kit['frame_files'][idx_u]).name}")
+            _write_json_atomic(
+                bdir / "_inpaint_base_vfx_meta.json",
+                {"frame_files": list(kit["frame_files"]), "frame_count": len(updated_frames), "cols": cols, "rows": rows, "fps": fps_val, "loop": loop_val},
+            )
+            gif_frames[0].save(
+                kdir / str(kit["gif_file"]),
+                save_all=True,
+                append_images=gif_frames[1:] if len(gif_frames) > 1 else [],
+                duration=max(16, int(round(1000.0 / fps_val))),
+                loop=0 if loop_val else 1,
+            )
+            _save_png_atomic(sheet, kdir / str(kit["sheet_file"]))
+            refinement.reset_visual_refinement_ops_keep_pivot(roots, ctx, now)
+            refinement._invalidate_stale_materials(ctx)
+            version_history.reset_target_approval(ctx, "pixel_edit", now, updated_by="system:pixel_editor")
             kit["updated_at"] = now
-            directional_character.run_directional_character_qa(kdir, kit)
-            directional_character.save_directional_kit_raw(roots["dir_kits_root"], kit)
-            directional_character.write_directional_manifest(kdir, kit)
-    else:
-        # vfx_kit
-        kdir, kit = ctx["root_dir"], ctx["kit"]
-        fps_val = int(seq_meta.get("fps") or kit["fps"])
-        loop_val = bool(seq_meta.get("loop", kit["loop"]))
-        cols_target, _ = vfx_kit._vfx_grid_dims(len(updated_frames), str(kit.get("atlas_layout") or "strip"))
-        sheet, gif_frames, cols, rows, _ = refinement._pack_sheet_and_gif(
-            updated_frames, fps=fps_val, loop=loop_val, cols_limit=cols_target, gif_bg=(10, 13, 18)
-        )
-        kit["cols"] = int(cols)
-        kit["rows"] = int(rows)
-        for idx_u, fr_u in enumerate(updated_frames):
-            _save_png_atomic(fr_u, kdir / kit["frame_files"][idx_u])
-            _save_png_atomic(fr_u, bdir / f"_inpaint_base_{Path(kit['frame_files'][idx_u]).name}")
-        _save_png_atomic(sheet, kdir / str(kit["sheet_file"]))
-        _write_json_atomic(
-            bdir / "_inpaint_base_vfx_meta.json",
-            {"frame_files": list(kit["frame_files"]), "frame_count": len(updated_frames), "cols": cols, "rows": rows, "fps": fps_val, "loop": loop_val},
-        )
-        refinement.reset_visual_refinement_ops_keep_pivot(roots, ctx, now)
-        refinement._invalidate_stale_materials(ctx)
-        gif_frames[0].save(
-            kdir / str(kit["gif_file"]),
-            save_all=True,
-            append_images=gif_frames[1:] if len(gif_frames) > 1 else [],
-            duration=max(16, int(round(1000.0 / fps_val))),
-            loop=0 if loop_val else 1,
-        )
-        version_history.reset_target_approval(ctx, "pixel_edit", now, updated_by="system:pixel_editor")
-        kit["updated_at"] = now
-        vfx_kit.run_vfx_kit_qa(kdir, kit)
-        vfx_kit.save_vfx_kit_raw(roots["vfx_root"], kit)
-        vfx_kit.write_vfx_manifest(kdir, kit)
+            vfx_kit.run_vfx_kit_qa(kdir, kit)
+            vfx_kit.save_vfx_kit_raw(roots["vfx_root"], kit)
+            vfx_kit.write_vfx_manifest(kdir, kit)
 
-    lbl = f"Pixel Edit ({', '.join(labels[:3])})" if labels else "Pixel Edit"
-    version_history.record_version(
-        ctx,
-        action="pixel_edit",
-        label=lbl,
-        details={"frame_index": fidx, "apply_all_frames": apply_all_frames, "labels": labels},
-    )
+        if ttype in ("directional_direction", "directional_clip"):
+            base_receipt_meta["auto_mirrored_targets"] = mirrored_targets
+        if eff_op_id:
+            refinement._mark_op_journal_files_committed(bdir, eff_op_id)
+            base_version_details["operation_id"] = eff_op_id
+            base_version_details["receipt_meta"] = base_receipt_meta
 
-    inspected = refinement.inspect_target(roots, target, frame_index=fidx, include_images=include_images)
-    inspected["applied_pixel_edit"] = True
-    inspected["approval_reset"] = True
-    inspected["review_state"] = "pending"
-    inspected["palette"] = pal_after
-    inspected["diff_metrics"] = diff_metrics
-    if ttype in ("directional_direction", "directional_clip"):
-        inspected["auto_mirrored_targets"] = mirrored_targets
-    if eff_op_id:
-        inspected["operation_id"] = eff_op_id
-        inspected["idempotent_replay"] = False
-        refinement._save_op_receipt(ctx["backup_dir"], eff_op_id, inspected)
-    return inspected
+        version_history.record_version(
+            ctx,
+            action="pixel_edit",
+            label=lbl,
+            details=base_version_details,
+            operation_id=eff_op_id,
+        )
+
+        inspected = refinement.inspect_target(roots, target, frame_index=fidx, include_images=include_images)
+        for mk, mv in base_receipt_meta.items():
+            inspected[mk] = mv
+        if eff_op_id:
+            inspected["operation_id"] = eff_op_id
+            inspected["idempotent_replay"] = False
+            refinement._save_op_receipt(bdir, eff_op_id, inspected)
+            refinement._clear_op_journal(bdir, eff_op_id)
+        return inspected

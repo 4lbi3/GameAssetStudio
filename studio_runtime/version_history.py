@@ -64,6 +64,18 @@ def _history_file(ctx: dict[str, Any]) -> Path:
     return _history_dir(ctx) / "history.json"
 
 
+def _anim_stem_from_ctx(ctx: dict[str, Any]) -> str:
+    aj_raw = ctx.get("anim_json_path")
+    if aj_raw:
+        aj_p = Path(aj_raw)
+        if aj_p.name.endswith("_animation.json"):
+            return aj_p.name[: -len("_animation.json")]
+        if aj_p.stem:
+            return aj_p.stem
+    raw_id = str(ctx.get("item_id") or "").strip()
+    return raw_id[len("anim_") :] if raw_id.startswith("anim_") else raw_id
+
+
 def compute_target_digest(ctx: dict[str, Any]) -> str:
     """Compute deterministic SHA-256 over the primary on-disk target asset files."""
     ttype = ctx["target_type"]
@@ -80,6 +92,14 @@ def compute_target_digest(ctx: dict[str, Any]) -> str:
             h.update(sp.read_bytes())
         if aj.is_file():
             h.update(aj.read_bytes())
+        if ttype == "job_animation":
+            anim_stem = _anim_stem_from_ctx(ctx)
+            frames_subdir = Path(ctx["root_dir"]) / f"{anim_stem}_frames"
+            if frames_subdir.is_dir():
+                for fp in sorted(frames_subdir.glob("frame_*.png")):
+                    if fp.is_file():
+                        h.update(fp.name.encode("utf-8"))
+                        h.update(fp.read_bytes())
         return h.hexdigest()
     # vfx_kit
     kdir = Path(ctx["root_dir"])
@@ -295,6 +315,19 @@ def _capture_target_files(ctx: dict[str, Any], snap_dir: Path) -> None:
                 _copy_atomic(p, snap_dir / short_nm)
                 meta[f"{key}_name"] = short_nm
         jdir = Path(ctx["root_dir"])
+        anim_stem = _anim_stem_from_ctx(ctx)
+        frames_subdir = jdir / f"{anim_stem}_frames"
+        job_frames_map: dict[str, str] = {}
+        if frames_subdir.is_dir():
+            fdir = snap_dir / "fr"
+            fdir.mkdir(parents=True, exist_ok=True)
+            for f_idx, fp in enumerate(sorted(frames_subdir.glob("frame_*.png"))):
+                if fp.is_file():
+                    short_f = f"f{f_idx}.png"
+                    _copy_atomic(fp, fdir / short_f)
+                    job_frames_map[short_f] = f"{frames_subdir.name}/{fp.name}"
+        meta["job_frames_map"] = job_frames_map
+        meta["has_frames_dir"] = frames_subdir.is_dir()
         rpath = jdir / "refinements.json"
         if rpath.is_file():
             refs = json.loads(rpath.read_text(encoding="utf-8"))
@@ -403,16 +436,21 @@ def record_version(
     action: str,
     label: str,
     details: dict[str, Any] | None = None,
+    operation_id: str = "",
 ) -> dict[str, Any]:
     """Record a new post-edit snapshot at cursor+1, discarding any stale redo branch."""
     data = ensure_initial_version(ctx)
     hdir = _history_dir(ctx)
     versions: list[dict[str, Any]] = list(data["versions"])
     cursor = int(data.get("cursor", len(versions) - 1))
+    evicted_op_ids: list[str] = []
 
     # Truncate any redo branch ahead of current cursor
     if 0 <= cursor < len(versions) - 1:
         for stale in versions[cursor + 1:]:
+            sop = str(stale.get("operation_id") or (stale.get("details") or {}).get("operation_id") or "").strip()
+            if sop:
+                evicted_op_ids.append(sop)
             sdir = hdir / str(stale.get("dir") or "")
             if sdir.is_dir():
                 shutil.rmtree(sdir, ignore_errors=True)
@@ -423,16 +461,23 @@ def record_version(
     snap_rel = f"v{seq}"
     _capture_target_files(ctx, hdir / snap_rel)
 
-    entry = {
+    det_copy = dict(details or {})
+    clean_op = str(operation_id or det_copy.get("operation_id") or "").strip()
+    if clean_op:
+        det_copy["operation_id"] = clean_op
+
+    entry: dict[str, Any] = {
         "version_id": ver_id,
         "seq": seq,
         "action": str(action),
         "label": str(label or action)[:80],
         "created_at": _now_iso(),
         "sha256": compute_target_digest(ctx),
-        "details": dict(details or {}),
+        "details": det_copy,
         "dir": snap_rel,
     }
+    if clean_op:
+        entry["operation_id"] = clean_op
     versions.append(entry)
 
     # Prune oldest non-original snapshots if over MAX_VERSIONS
@@ -449,7 +494,52 @@ def record_version(
         "versions": versions,
     }
     _write_json_atomic(_history_file(ctx), new_data)
+
+    if evicted_op_ids:
+        try:
+            from studio_runtime import refinement as _ref_mod  # noqa: PLC0415
+        except ImportError:
+            import refinement as _ref_mod  # type: ignore[no-redef]
+        _ref_mod._remove_op_receipts(Path(ctx["backup_dir"]), evicted_op_ids)
     return entry
+
+
+def find_active_operation_version(ctx: dict[str, Any], op_id: str) -> dict[str, Any] | None:
+    """Return the active (non-undone) version entry matching `op_id`, if committed."""
+    clean_op = str(op_id or "").strip()
+    if not clean_op:
+        return None
+    data = _load_history(ctx)
+    versions: list[dict[str, Any]] = data.get("versions") or []
+    if not versions:
+        return None
+    cursor = max(0, min(len(versions) - 1, int(data.get("cursor", len(versions) - 1))))
+    for idx in range(cursor, -1, -1):
+        v = versions[idx]
+        v_op = str(v.get("operation_id") or (v.get("details") or {}).get("operation_id") or "").strip()
+        if v_op == clean_op:
+            return v
+    return None
+
+
+def is_operation_undone(ctx: dict[str, Any], op_id: str) -> bool:
+    """Return True if `op_id` exists only on the undone redo tail (`idx > cursor`)."""
+    clean_op = str(op_id or "").strip()
+    if not clean_op:
+        return False
+    data = _load_history(ctx)
+    versions: list[dict[str, Any]] = data.get("versions") or []
+    if not versions:
+        return False
+    cursor = max(0, min(len(versions) - 1, int(data.get("cursor", len(versions) - 1))))
+    if find_active_operation_version(ctx, clean_op) is not None:
+        return False
+    for idx in range(cursor + 1, len(versions)):
+        v = versions[idx]
+        v_op = str(v.get("operation_id") or (v.get("details") or {}).get("operation_id") or "").strip()
+        if v_op == clean_op:
+            return True
+    return False
 
 
 def get_history_summary(ctx: dict[str, Any]) -> dict[str, Any]:
@@ -460,14 +550,17 @@ def get_history_summary(ctx: dict[str, Any]) -> dict[str, Any]:
     if versions:
         cursor = max(0, min(len(versions) - 1, cursor))
         cur_id = versions[cursor]["version_id"]
+        last_op_id = versions[cursor].get("operation_id") or (versions[cursor].get("details") or {}).get("operation_id")
     else:
         cursor = -1
         cur_id = None
+        last_op_id = None
     return {
         "can_undo": bool(versions and cursor > 0),
         "can_redo": bool(versions and cursor < len(versions) - 1),
         "version_cursor": cursor,
         "current_version_id": cur_id,
+        "last_operation_id": last_op_id,
         "total_versions": len(versions),
         "versions": [
             {
@@ -477,6 +570,7 @@ def get_history_summary(ctx: dict[str, Any]) -> dict[str, Any]:
                 "label": v.get("label"),
                 "created_at": v.get("created_at"),
                 "sha256": v.get("sha256"),
+                "operation_id": v.get("operation_id") or (v.get("details") or {}).get("operation_id"),
                 "is_current": idx == cursor,
             }
             for idx, v in enumerate(versions)
@@ -510,6 +604,7 @@ def restore_version_index(
     target_index: int,
     *,
     qa_runner: Any | None = None,
+    include_images: bool = True,
 ) -> dict[str, Any]:
     """Restore files and metadata to `versions[target_index]` cleanly."""
     data = _load_history(ctx)
@@ -615,11 +710,49 @@ def restore_version_index(
         _restore_review_fields(kit, meta.get("kit_review") or {})
 
     elif ttype == "job_animation":
+        try:
+            from studio_runtime import refinement as _ref_mod  # noqa: PLC0415
+        except ImportError:
+            import refinement as _ref_mod  # type: ignore[no-redef]
+
         for key in ("sheet_path", "anim_json_path", "gif_path", "board_path"):
             nm = meta.get(f"{key}_name")
             if nm and (snap_dir / nm).is_file():
                 _copy_atomic(snap_dir / nm, Path(ctx[key]))
         jdir = Path(ctx["root_dir"])
+        anim_stem = _anim_stem_from_ctx(ctx)
+        frames_subdir = jdir / f"{anim_stem}_frames"
+        jf_map = meta.get("job_frames_map")
+        aj_p = Path(ctx["anim_json_path"])
+        if isinstance(jf_map, dict) and (snap_dir / "fr").is_dir() and (jf_map or meta.get("has_frames_dir")):
+            frames_subdir.mkdir(parents=True, exist_ok=True)
+            for stale in frames_subdir.glob("frame_*.png"):
+                stale.unlink(missing_ok=True)
+            for short_f, rel in jf_map.items():
+                src_f = snap_dir / "fr" / short_f
+                if src_f.is_file():
+                    _copy_atomic(src_f, jdir / rel)
+        elif frames_subdir.is_dir() and Path(ctx["sheet_path"]).is_file():
+            restored_frames, _ = _ref_mod._extract_job_anim_frames(
+                Path(ctx["sheet_path"]),
+                aj_p if aj_p.is_file() else None,
+            )
+            for stale in frames_subdir.glob("frame_*.png"):
+                stale.unlink(missing_ok=True)
+            for idx_rf, rf_im in enumerate(restored_frames):
+                _ref_mod._save_png_atomic(rf_im, frames_subdir / f"frame_{idx_rf:03d}.png")
+
+        bd_nm = meta.get("board_path_name")
+        if ctx.get("board_path") and not (bd_nm and (snap_dir / bd_nm).is_file()) and Path(ctx["sheet_path"]).is_file():
+            restored_frames_bd, _ = _ref_mod._extract_job_anim_frames(
+                Path(ctx["sheet_path"]),
+                aj_p if aj_p.is_file() else None,
+            )
+            if restored_frames_bd:
+                _ref_mod._save_png_atomic(_ref_mod._build_frames_board(restored_frames_bd), Path(ctx["board_path"]))
+
+        _ref_mod._invalidate_stale_anim_review_media(jdir, anim_stem)
+
         rpath = jdir / "refinements.json"
         refs = json.loads(rpath.read_text(encoding="utf-8")) if rpath.is_file() else {"schema_version": 1, "items": {}}
         if meta.get("job_refinement_item") is not None:
@@ -755,11 +888,15 @@ def restore_version_index(
         flag_p.unlink(missing_ok=True)
     refinement._invalidate_stale_materials(ctx)
 
-    info = refinement.inspect_target(roots, {
-        "target_type": ctx["target_type"],
-        "source_id": ctx["source_id"],
-        "item_id": ctx["item_id"],
-    })
+    info = refinement.inspect_target(
+        roots,
+        {
+            "target_type": ctx["target_type"],
+            "source_id": ctx["source_id"],
+            "item_id": ctx["item_id"],
+        },
+        include_images=include_images,
+    )
     info["restored_version_id"] = entry.get("version_id")
     info["approval_reset"] = approval_reset
     return info
@@ -782,7 +919,13 @@ def list_versions(roots: dict[str, Path], target: dict[str, Any]) -> dict[str, A
     }
 
 
-def undo_target(roots: dict[str, Path], target: dict[str, Any], *, qa_runner: Any | None = None) -> dict[str, Any]:
+def undo_target(
+    roots: dict[str, Path],
+    target: dict[str, Any],
+    *,
+    qa_runner: Any | None = None,
+    include_images: bool = True,
+) -> dict[str, Any]:
     try:
         from studio_runtime import refinement  # noqa: PLC0415
     except ImportError:
@@ -793,15 +936,21 @@ def undo_target(roots: dict[str, Path], target: dict[str, Any], *, qa_runner: An
     versions = data.get("versions") or []
     cursor = int(data.get("cursor", -1))
     if not versions or cursor <= 0:
-        info = refinement.inspect_target(roots, target)
+        info = refinement.inspect_target(roots, target, include_images=include_images)
         info["undone"] = False
         return info
-    info = restore_version_index(roots, ctx, cursor - 1, qa_runner=qa_runner)
+    info = restore_version_index(roots, ctx, cursor - 1, qa_runner=qa_runner, include_images=include_images)
     info["undone"] = True
     return info
 
 
-def redo_target(roots: dict[str, Path], target: dict[str, Any], *, qa_runner: Any | None = None) -> dict[str, Any]:
+def redo_target(
+    roots: dict[str, Path],
+    target: dict[str, Any],
+    *,
+    qa_runner: Any | None = None,
+    include_images: bool = True,
+) -> dict[str, Any]:
     try:
         from studio_runtime import refinement  # noqa: PLC0415
     except ImportError:
@@ -812,10 +961,10 @@ def redo_target(roots: dict[str, Path], target: dict[str, Any], *, qa_runner: An
     versions = data.get("versions") or []
     cursor = int(data.get("cursor", -1))
     if not versions or cursor >= len(versions) - 1:
-        info = refinement.inspect_target(roots, target)
+        info = refinement.inspect_target(roots, target, include_images=include_images)
         info["redone"] = False
         return info
-    info = restore_version_index(roots, ctx, cursor + 1, qa_runner=qa_runner)
+    info = restore_version_index(roots, ctx, cursor + 1, qa_runner=qa_runner, include_images=include_images)
     info["redone"] = True
     return info
 
@@ -826,6 +975,7 @@ def restore_version(
     version_id: str,
     *,
     qa_runner: Any | None = None,
+    include_images: bool = True,
 ) -> dict[str, Any]:
     try:
         from studio_runtime import refinement  # noqa: PLC0415
@@ -839,6 +989,6 @@ def restore_version(
     idx = next((i for i, v in enumerate(versions) if v.get("version_id") == vid), None)
     if idx is None:
         raise FileNotFoundError(f"Unknown version_id {vid!r} for target")
-    info = restore_version_index(roots, ctx, idx, qa_runner=qa_runner)
+    info = restore_version_index(roots, ctx, idx, qa_runner=qa_runner, include_images=include_images)
     info["restored"] = True
     return info

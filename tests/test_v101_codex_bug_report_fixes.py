@@ -24,6 +24,7 @@ from studio_runtime import (  # noqa: E402
     pixel_editor,
     refinement,
     sprite_sheet_ingest,
+    version_history,
 )
 from studio_ui import server as ui_server  # noqa: E402
 
@@ -318,3 +319,225 @@ def test_gas04_gas07_outline_modes_schema_parity_and_bounded_cleanup_protection(
         mask_out = np.ones((128, 128), dtype=bool)
         mask_out[20:64, 30:64] = False
         assert np.array_equal(b_arr[mask_out], a_arr[mask_out])
+
+
+def test_v102_undo_redo_restore_syncs_frame_pngs_boards_and_review_media(
+    tmp_path: Path,
+) -> None:
+    roots = _make_roots(tmp_path)
+    src_sheet = _make_strip_sheet(tmp_path / "combo_sheet.png", 4, 80, 96, add_fragment_on_1=True)
+    job_dir = roots["jobs_root"] / "20261206_145000_undo_sync"
+
+    with Image.open(src_sheet) as sh_im:
+        sprite_sheet_ingest.ingest_sprite_sheet_animation(
+            job_dir,
+            sh_im,
+            anim_name="hero_combo",
+            cols=4,
+            rows=1,
+            fps=12,
+            tick_rate=60,
+            cleanup_preset="preserve_authored_alpha",
+        )
+
+    f1_path = job_dir / "hero_combo_frames" / "frame_001.png"
+    with Image.open(f1_path) as f1_orig_im:
+        orig_f1_rgba = f1_orig_im.convert("RGBA")
+        orig_f1_sha = refinement._hash_rgba_image(orig_f1_rgba)
+
+    rev_v0 = sprite_sheet_ingest.render_animation_review(
+        roots["jobs_root"], job_dir.name, "hero_combo", include_video=True
+    )
+    contact_path = job_dir / rev_v0["contact_file"]
+    video_path = job_dir / rev_v0["video_file"]
+    assert contact_path.is_file() and video_path.is_file()
+    assert rev_v0["frame_sha256s"][1] == orig_f1_sha
+
+    # Edit frame 1 (remove top-left red fragment) -> creates v001_pixel_edit
+    arr = np.asarray(orig_f1_rgba, dtype=np.uint8).copy()
+    arr[:24, :24] = 0
+    edited_f1_im = Image.fromarray(arr, "RGBA")
+    edited_f1_sha = refinement._hash_rgba_image(edited_f1_im)
+    assert edited_f1_sha != orig_f1_sha
+
+    target = {"target_type": "job_animation", "source_id": job_dir.name, "item_id": "hero_combo"}
+    pixel_editor.apply_pixel_edit_to_target(
+        roots,
+        target,
+        {"frameIndex": 1, "canvasPngB64": pixel_editor._encode_png_b64(edited_f1_im)},
+        include_images=False,
+        operation_id="op_v102_edit_f1",
+    )
+    rev_v1 = sprite_sheet_ingest.render_animation_review(
+        roots["jobs_root"], job_dir.name, "hero_combo", include_video=True
+    )
+    assert contact_path.is_file() and video_path.is_file()
+    assert rev_v1["frame_sha256s"][1] == edited_f1_sha
+
+    # Undo -> MUST restore hero_combo_frames/frame_001.png AND invalidate stale v1 review files
+    undo_res = version_history.undo_target(roots, target, include_images=False)
+    assert undo_res["undone"] is True
+    assert not contact_path.exists()
+    assert not video_path.exists()
+    with Image.open(f1_path) as f1_after_undo:
+        assert refinement._hash_rgba_image(f1_after_undo) == orig_f1_sha
+
+    rev_after_undo = sprite_sheet_ingest.render_animation_review(
+        roots["jobs_root"], job_dir.name, "hero_combo", include_video=True
+    )
+    assert rev_after_undo["frame_sha256s"][1] == orig_f1_sha
+    assert rev_after_undo["contact_sha256"] == rev_v0["contact_sha256"]
+
+    # Redo -> MUST restore edited frame_001.png AND invalidate the undo review files
+    redo_res = version_history.redo_target(roots, target, include_images=False)
+    assert redo_res["redone"] is True
+    assert not contact_path.exists()
+    assert not video_path.exists()
+    with Image.open(f1_path) as f1_after_redo:
+        assert refinement._hash_rgba_image(f1_after_redo) == edited_f1_sha
+
+    # Drop frame 3 via refine_asset (4 frames -> 3 frames), then restore v000_original (3 frames -> 4 frames)
+    refinement.apply_target(roots, target, {"drop_frames": [3]}, include_images=False)
+    assert not (job_dir / "hero_combo_frames" / "frame_003.png").exists()
+    restored_res = version_history.restore_version(roots, target, "v000_original", include_images=False)
+    assert restored_res["restored"] is True
+    assert (job_dir / "hero_combo_frames" / "frame_003.png").is_file()
+    with Image.open(f1_path) as f1_after_restore:
+        assert refinement._hash_rgba_image(f1_after_restore) == orig_f1_sha
+
+
+def test_v102_operation_receipt_crash_recovery_across_failure_windows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    roots = _make_roots(tmp_path)
+    src_sheet = _make_strip_sheet(tmp_path / "recover_sheet.png", 4, 80, 96)
+    job_dir = roots["jobs_root"] / "20261206_145500_recover"
+
+    with Image.open(src_sheet) as sh_im:
+        sprite_sheet_ingest.ingest_sprite_sheet_animation(
+            job_dir,
+            sh_im,
+            anim_name="hero_dash",
+            cols=4,
+            rows=1,
+            fps=12,
+            tick_rate=60,
+            cleanup_preset="preserve_authored_alpha",
+        )
+
+    target = {"target_type": "job_animation", "source_id": job_dir.name, "item_id": "hero_dash"}
+    f0_path = job_dir / "hero_dash_frames" / "frame_000.png"
+    with Image.open(f0_path) as f0_init:
+        bbox_init = refinement._compute_alpha_bbox(f0_init)
+
+    # Window 1 (Codex exact repro): failure while saving _op_receipts.json AFTER image + version committed.
+    # Use cumulative pixel_outline (-1px x0 per bake) so a double-apply would expand -2px and add a 3rd version!
+    real_save_receipt = refinement._save_op_receipt
+    fail_once = {"triggered": False}
+
+    def _flaky_save_receipt(backup_dir: Path, op_id: str, receipt: dict[str, Any]) -> None:
+        if not fail_once["triggered"]:
+            fail_once["triggered"] = True
+            raise OSError("simulated failure saving operation receipt")
+        real_save_receipt(backup_dir, op_id, receipt)
+
+    monkeypatch.setattr(refinement, "_save_op_receipt", _flaky_save_receipt)
+
+    outline_payload = {"frameIndex": 0, "ops": {"pixel_outline": {"enabled": True, "mode": "4neighbor", "color": "#FF00FF"}}}
+    with pytest.raises(OSError, match="simulated failure saving operation receipt"):
+        pixel_editor.apply_pixel_edit_to_target(
+            roots,
+            target,
+            outline_payload,
+            include_images=False,
+            operation_id="op_outline_once",
+        )
+
+    # Retry with the same operation_id -> MUST recognize completed op from version_history without double-outlining!
+    retry_1 = pixel_editor.apply_pixel_edit_to_target(
+        roots,
+        target,
+        outline_payload,
+        include_images=False,
+        operation_id="op_outline_once",
+    )
+    assert retry_1["idempotent_replay"] is True
+    assert retry_1["recovered_from"] == "version_history"
+    assert retry_1["total_versions"] == 2  # v000_original + v001_pixel_edit ONLY
+    with Image.open(f0_path) as f0_outlined:
+        bbox_after_1 = refinement._compute_alpha_bbox(f0_outlined)
+        assert bbox_after_1[0] == bbox_init[0] - 1  # expanded 1px, NOT 2px!
+
+    # Window 2: failure inside version_history.record_version AFTER live image files committed on disk.
+    real_record_version = version_history.record_version
+    fail_ver = {"triggered": False}
+
+    def _flaky_record_version(ctx: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        if not fail_ver["triggered"]:
+            fail_ver["triggered"] = True
+            raise OSError("simulated failure recording version")
+        return real_record_version(ctx, **kwargs)
+
+    monkeypatch.setattr(version_history, "record_version", _flaky_record_version)
+
+    with pytest.raises(OSError, match="simulated failure recording version"):
+        pixel_editor.apply_pixel_edit_to_target(
+            roots,
+            target,
+            outline_payload,
+            include_images=False,
+            operation_id="op_outline_journal",
+        )
+
+    # Retry with same operation_id -> MUST roll forward from _op_journal without outlining a second time!
+    retry_2 = pixel_editor.apply_pixel_edit_to_target(
+        roots,
+        target,
+        outline_payload,
+        include_images=False,
+        operation_id="op_outline_journal",
+    )
+    assert retry_2["idempotent_replay"] is True
+    assert retry_2["recovered_from"] == "op_journal"
+    assert retry_2["total_versions"] == 3
+    with Image.open(f0_path) as f0_outlined2:
+        bbox_after_2 = refinement._compute_alpha_bbox(f0_outlined2)
+        assert bbox_after_2[0] == bbox_after_1[0] - 1  # expanded 1px once, NOT 2px!
+
+    # Window 3: mid-write crash after frame_000.png changed, BEFORE primary hero_dash_sheet.png is saved.
+    real_px_save = pixel_editor._save_png_atomic
+    fail_sheet = {"triggered": False}
+
+    def _flaky_px_save(im: Image.Image, path: Path) -> None:
+        if not fail_sheet["triggered"] and path.name == "hero_dash_sheet.png":
+            fail_sheet["triggered"] = True
+            raise OSError("simulated mid-write crash before sheet commit")
+        real_px_save(im, path)
+
+    monkeypatch.setattr(pixel_editor, "_save_png_atomic", _flaky_px_save)
+
+    with pytest.raises(OSError, match="simulated mid-write crash before sheet commit"):
+        pixel_editor.apply_pixel_edit_to_target(
+            roots,
+            target,
+            outline_payload,
+            include_images=False,
+            operation_id="op_midwrite_outline",
+        )
+
+    # Retry -> MUST roll back partial frame_000.png to pre_cursor and apply 1px outline cleanly once!
+    retry_3 = pixel_editor.apply_pixel_edit_to_target(
+        roots,
+        target,
+        outline_payload,
+        include_images=False,
+        operation_id="op_midwrite_outline",
+    )
+    assert retry_3["idempotent_replay"] is False
+    assert retry_3["total_versions"] == 4
+    with Image.open(f0_path) as f0_final, Image.open(job_dir / "hero_dash_sheet.png") as sh_final:
+        bbox_final = refinement._compute_alpha_bbox(f0_final)
+        assert bbox_final[0] == bbox_after_2[0] - 1  # -1px once, NOT -2px!
+        cell0 = sh_final.convert("RGBA").crop((0, 0, f0_final.width, f0_final.height))
+        assert refinement._hash_rgba_image(cell0) == refinement._hash_rgba_image(f0_final)

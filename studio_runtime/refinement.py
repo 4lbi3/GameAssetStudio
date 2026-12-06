@@ -18,10 +18,11 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 try:
-    from studio_runtime import birefnet_cutout, directional_character, ui_kit, version_history, vfx_kit, world_kit
+    from studio_runtime import birefnet_cutout, directional_character, resource_locks, ui_kit, version_history, vfx_kit, world_kit
 except ImportError:
     import birefnet_cutout  # type: ignore[no-redef]
     import directional_character  # type: ignore[no-redef]
+    import resource_locks  # type: ignore[no-redef]
     import ui_kit  # type: ignore[no-redef]
     import version_history  # type: ignore[no-redef]
     import vfx_kit  # type: ignore[no-redef]
@@ -187,6 +188,233 @@ def _check_op_receipt(backup_dir: Path, op_id: str) -> dict[str, Any] | None:
             return replay
     except Exception:
         pass
+    return None
+
+
+def _remove_op_receipts(backup_dir: Path, op_ids: list[str]) -> None:
+    targets = {str(x or "").strip() for x in op_ids if str(x or "").strip()}
+    if not targets:
+        return
+    p = backup_dir / "_op_receipts.json"
+    if p.is_file():
+        try:
+            loaded = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                order = [x for x in (loaded.get("order") or []) if x not in targets]
+                recs = {k: v for k, v in (loaded.get("receipts") or {}).items() if k not in targets}
+                _write_json_atomic(p, {"order": order, "receipts": recs})
+        except Exception:
+            pass
+    for op_id in targets:
+        _clear_op_journal(backup_dir, op_id)
+
+
+def _primary_live_rgba_sha256(ctx: dict[str, Any]) -> str:
+    ttype = ctx["target_type"]
+    if ttype in ("job_still", "world_component", "ui_component", "directional_direction"):
+        p = Path(ctx["image_path"])
+    elif ttype in ("job_animation", "directional_clip"):
+        p = Path(ctx["sheet_path"])
+    else:
+        p = Path(ctx["root_dir"]) / str(ctx["kit"].get("sheet_file") or "")
+    if not p.is_file():
+        return ""
+    try:
+        with Image.open(p) as im:
+            return _hash_rgba_image(im)
+    except Exception:
+        return ""
+
+
+def _begin_op_journal(
+    backup_dir: Path,
+    op_id: str,
+    *,
+    action: str,
+    label: str,
+    pre_cursor: int,
+    pre_rgba_sha256: str,
+    expected_rgba_sha256: str,
+    frame_index: int = 0,
+    version_details: dict[str, Any] | None = None,
+    receipt_meta: dict[str, Any] | None = None,
+) -> None:
+    clean_id = str(op_id or "").strip()
+    if not clean_id:
+        return
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    jp = backup_dir / "_op_journal.json"
+    doc: dict[str, Any] = {"pending": {}}
+    if jp.is_file():
+        try:
+            loaded = json.loads(jp.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("pending"), dict):
+                doc["pending"] = dict(loaded["pending"])
+        except Exception:
+            pass
+    doc["pending"][clean_id] = {
+        "operation_id": clean_id,
+        "stage": "writing_files",
+        "action": str(action),
+        "label": str(label),
+        "pre_cursor": int(pre_cursor),
+        "pre_rgba_sha256": str(pre_rgba_sha256),
+        "expected_rgba_sha256": str(expected_rgba_sha256),
+        "frame_index": int(frame_index),
+        "version_details": dict(version_details or {}),
+        "receipt_meta": dict(receipt_meta or {}),
+        "started_at": _now_iso(),
+    }
+    _write_json_atomic(jp, doc)
+
+
+def _mark_op_journal_files_committed(backup_dir: Path, op_id: str) -> None:
+    clean_id = str(op_id or "").strip()
+    if not clean_id:
+        return
+    jp = backup_dir / "_op_journal.json"
+    if not jp.is_file():
+        return
+    try:
+        loaded = json.loads(jp.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict) and isinstance(loaded.get("pending"), dict) and clean_id in loaded["pending"]:
+            loaded["pending"][clean_id]["stage"] = "files_committed"
+            _write_json_atomic(jp, loaded)
+    except Exception:
+        pass
+
+
+def _clear_op_journal(backup_dir: Path, op_id: str) -> None:
+    clean_id = str(op_id or "").strip()
+    if not clean_id:
+        return
+    jp = backup_dir / "_op_journal.json"
+    if not jp.is_file():
+        return
+    try:
+        loaded = json.loads(jp.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict) and isinstance(loaded.get("pending"), dict) and clean_id in loaded["pending"]:
+            loaded["pending"].pop(clean_id, None)
+            if loaded["pending"]:
+                _write_json_atomic(jp, loaded)
+            else:
+                jp.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+_RECEIPT_META_KEYS = (
+    "applied",
+    "applied_pixel_edit",
+    "approval_reset",
+    "review_state",
+    "effective_ops",
+    "diff_metrics",
+    "palette",
+    "auto_mirrored_targets",
+)
+
+
+def _recover_or_replay_operation(
+    roots: dict[str, Path],
+    ctx: dict[str, Any],
+    target: dict[str, Any],
+    op_id: str,
+    *,
+    include_images: bool = True,
+    frame_index: int = 0,
+    qa_runner: Any | None = None,
+) -> dict[str, Any] | None:
+    """Replay or crash-recover an operation_id across _op_receipts.json, version_history, and _op_journal.json."""
+    clean_id = str(op_id or "").strip()
+    if not clean_id:
+        return None
+    bdir = Path(ctx["backup_dir"])
+
+    # If the user explicitly ran Undo past this operation, do not replay a stale receipt.
+    if version_history.is_operation_undone(ctx, clean_id):
+        return None
+
+    # 1. Fast path: receipt already committed in _op_receipts.json
+    saved_rec = _check_op_receipt(bdir, clean_id)
+    if saved_rec is not None:
+        info = inspect_target(roots, target, frame_index=frame_index, include_images=include_images)
+        for mk in _RECEIPT_META_KEYS:
+            if mk in saved_rec:
+                info[mk] = copy.deepcopy(saved_rec[mk])
+        info["operation_id"] = clean_id
+        info["idempotent_replay"] = True
+        _clear_op_journal(bdir, clean_id)
+        return info
+
+    # 2. Recovery from committed version_history (e.g. failure while writing _op_receipts.json after image+version saved)
+    ver_entry = version_history.find_active_operation_version(ctx, clean_id)
+    if ver_entry is not None:
+        info = inspect_target(roots, target, frame_index=frame_index, include_images=include_images)
+        rmeta = (ver_entry.get("details") or {}).get("receipt_meta")
+        if isinstance(rmeta, dict):
+            for mk, mv in rmeta.items():
+                info[mk] = copy.deepcopy(mv)
+        info["operation_id"] = clean_id
+        try:
+            _save_op_receipt(bdir, clean_id, info)
+            _clear_op_journal(bdir, clean_id)
+        except Exception:
+            pass
+        info["idempotent_replay"] = True
+        info["recovered_from"] = "version_history"
+        return info
+
+    # 3. Recovery from pre-write _op_journal.json (crash after live file writes before version_history, or partial write)
+    jp = bdir / "_op_journal.json"
+    if jp.is_file():
+        try:
+            jdoc = json.loads(jp.read_text(encoding="utf-8"))
+            jrec = (jdoc.get("pending") or {}).get(clean_id) if isinstance(jdoc, dict) else None
+        except Exception:
+            jrec = None
+        if isinstance(jrec, dict):
+            live_sha = _primary_live_rgba_sha256(ctx)
+            exp_sha = str(jrec.get("expected_rgba_sha256") or "")
+            pre_sha = str(jrec.get("pre_rgba_sha256") or "")
+            files_done = (jrec.get("stage") == "files_committed") or (
+                bool(exp_sha) and exp_sha != pre_sha and live_sha == exp_sha
+            )
+            if files_done:
+                rmeta = jrec.get("receipt_meta") if isinstance(jrec.get("receipt_meta"), dict) else {}
+                vdet = dict(jrec.get("version_details") or {})
+                vdet["operation_id"] = clean_id
+                vdet["receipt_meta"] = rmeta
+                version_history.record_version(
+                    ctx,
+                    action=str(jrec.get("action") or "edit"),
+                    label=str(jrec.get("label") or "Recovered Edit"),
+                    details=vdet,
+                    operation_id=clean_id,
+                )
+                f_idx_rec = int(jrec.get("frame_index") if jrec.get("frame_index") is not None else frame_index)
+                info = inspect_target(roots, target, frame_index=f_idx_rec, include_images=include_images)
+                for mk, mv in rmeta.items():
+                    info[mk] = copy.deepcopy(mv)
+                info["operation_id"] = clean_id
+                try:
+                    _save_op_receipt(bdir, clean_id, info)
+                    _clear_op_journal(bdir, clean_id)
+                except Exception:
+                    pass
+                info["idempotent_replay"] = True
+                info["recovered_from"] = "op_journal"
+                return info
+
+            # Partial write interrupted before primary commit marker -> roll back cleanly to pre_cursor before retrying
+            pre_cursor = max(0, int(jrec.get("pre_cursor") or 0))
+            try:
+                version_history.restore_version_index(
+                    roots, ctx, pre_cursor, qa_runner=qa_runner, include_images=False
+                )
+            except Exception:
+                pass
+            _clear_op_journal(bdir, clean_id)
     return None
 
 
@@ -1617,298 +1845,424 @@ def apply_target(
     operation_id: str = "",
 ) -> dict[str, Any]:
     ctx = _resolve_target_context(roots, target)
-    replay = _check_op_receipt(ctx["backup_dir"], operation_id)
-    if replay is not None:
-        return replay
-    if isinstance(ops_raw, dict):
-        unknown = sorted(str(k) for k in ops_raw.keys() if k not in _REFINEMENT_ROUTING_KEYS and k not in _VALID_REFINEMENT_OP_KEYS)
-        if unknown:
-            raise ValueError(
-                f"Unknown refine_asset op(s): {', '.join(unknown)}. Nest valid ops inside 'ops' or use valid refinement op keys."
-            )
-    ops = normalize_refinement_ops(ops_raw)
-    _ensure_backup(ctx)
-    ctx["can_revert"] = True
-    version_history.ensure_initial_version(ctx)
-    orig_frames, seq_meta = _load_working_source_frames(ctx)
-    ttype = ctx["target_type"]
-    now = _now_iso()
-    mirrored_targets: list[str] = []
-
-    if ttype == "job_still":
-        refined = apply_image_refinements(orig_frames[0], ops)
-        _save_png_atomic(refined, ctx["image_path"])
-        jdir = ctx["root_dir"]
-        refs = _load_job_refinements(jdir)
-        refs.setdefault("items", {})[ctx["item_id"]] = {"ops": ops, "updated_at": now}
-        _write_json_atomic(jdir / "refinements.json", refs)
-        version_history.reset_target_approval(ctx, "refine", now)
-        if int(ops.get("trim_start") or 0) > 0 or int(ops.get("trim_end") or 0) > 0 or ops.get("drop_frames"):
-            try:
-                from studio_runtime import animation_timeline  # noqa: PLC0415
-            except ImportError:
-                import animation_timeline  # type: ignore[no-redef]
-            try:
-                animation_timeline.remap_timeline_after_filter(roots, target, len(orig_frames), ops)
-            except Exception:
-                pass
-        if qa_runner:
-            qa_runner(jdir)
-    elif ttype == "job_animation":
-        kept, kept_indices = _filter_frames_with_indices(orig_frames, ops)
-        cell_size = orig_frames[0].size
-        refined_frames = [apply_image_refinements(fr, ops, preserve_size=cell_size) for fr in kept]
-        fps_val = int(ops["fps"]) if ops.get("fps") is not None else int(seq_meta.get("fps") or 12)
-        loop_val = bool(ops["loop"]) if ops.get("loop") is not None else bool(seq_meta.get("loop", True))
-        sheet, gif_frames, cols, rows, fmeta = _pack_sheet_and_gif(refined_frames, fps=fps_val, loop=loop_val, cols_limit=max(1, len(refined_frames)))
-        _save_png_atomic(sheet, ctx["sheet_path"])
-        if ctx.get("board_path"):
-            _save_png_atomic(_build_frames_board(refined_frames), ctx["board_path"])
-        anim_stem = ctx["anim_json_path"].name[:-len("_animation.json")] if ctx["anim_json_path"].name.endswith("_animation.json") else ctx["anim_json_path"].stem
-        frames_subdir = ctx["root_dir"] / f"{anim_stem}_frames"
-        merged_fmeta, gif_durs = _merge_preserved_frame_meta(
-            fmeta,
-            seq_meta.get("frames") or [],
-            kept_indices,
-            fps_val=float(fps_val),
-            tick_rate=int(seq_meta.get("tickRate") or 60),
-            gif_frames=gif_frames,
-            frames_dir=frames_subdir,
-            updated_frames=refined_frames,
+    clean_op = str(operation_id or "").strip()
+    with resource_locks.resource_lock(f"workbench:{ctx['backup_dir']}"):
+        replay = _recover_or_replay_operation(
+            roots, ctx, target, clean_op, include_images=include_images, qa_runner=qa_runner
         )
-        if frames_subdir.is_dir():
-            for idx_r, rf in enumerate(refined_frames):
-                _save_png_atomic(rf, frames_subdir / f"frame_{idx_r:03d}.png")
-        _invalidate_stale_anim_review_media(ctx["root_dir"], anim_stem)
-        gif_frames[0].save(
-            ctx["gif_path"],
-            save_all=True,
-            append_images=gif_frames[1:] if len(gif_frames) > 1 else [],
-            duration=gif_durs if len(gif_durs) == len(gif_frames) else max(16, int(round(1000.0 / fps_val))),
-            loop=0 if loop_val else 1,
-        )
-        new_meta = {
-            **seq_meta,
-            "columns": cols,
-            "rows": rows,
-            "frameCount": len(refined_frames),
-            "fps": fps_val,
-            "loop": loop_val,
-            "frames": merged_fmeta,
-        }
-        if any(f.get("durationTicks") is not None for f in merged_fmeta):
-            new_meta["totalTicks"] = sum(int(f.get("durationTicks") or 1) for f in merged_fmeta)
-        if ops.get("pivot_x") is not None and ops.get("pivot_y") is not None:
-            new_meta["pivotX"] = ops["pivot_x"]
-            new_meta["pivotY"] = ops["pivot_y"]
-            new_meta["pivot_x"] = ops["pivot_x"]
-            new_meta["pivot_y"] = ops["pivot_y"]
-        _write_json_atomic(ctx["anim_json_path"], new_meta)
-        jdir = ctx["root_dir"]
-        refs = _load_job_refinements(jdir)
-        refs.setdefault("items", {})[ctx["item_id"]] = {"ops": ops, "updated_at": now}
-        _write_json_atomic(jdir / "refinements.json", refs)
-        version_history.reset_target_approval(ctx, "refine", now)
-        if int(ops.get("trim_start") or 0) > 0 or int(ops.get("trim_end") or 0) > 0 or ops.get("drop_frames"):
-            try:
-                from studio_runtime import animation_timeline  # noqa: PLC0415
-            except ImportError:
-                import animation_timeline  # type: ignore[no-redef]
-            try:
-                animation_timeline.remap_timeline_after_filter(roots, target, len(orig_frames), ops)
-            except Exception:
-                pass
-        if qa_runner:
-            qa_runner(jdir)
-    elif ttype == "world_component":
-        kdir = ctx["root_dir"]
-        kit = ctx["kit"]
-        comp = next(c for c in kit["components"] if c["id"] == ctx["item_id"])
-        preserve = orig_frames[0].size if comp["kind"] in ("tile", "backdrop", "atlas") else None
-        refined = apply_image_refinements(orig_frames[0], ops, preserve_size=preserve)
-        _save_png_atomic(refined, ctx["image_path"])
-        comp["width"] = refined.width
-        comp["height"] = refined.height
-        comp["refinement_ops"] = ops
-        comp["pivot_x"] = ops.get("pivot_x")
-        comp["pivot_y"] = ops.get("pivot_y")
-        if ctx["item_id"] in ("tile_primary", "tile_secondary"):
-            _rebuild_world_derived_atlas(kdir, kit)
-        kit["updated_at"] = now
-        version_history.reset_target_approval(ctx, "refine", now)
-        world_kit.run_world_kit_qa(kdir, kit)
-        world_kit.save_world_kit_raw(roots["worlds_root"], kit)
-        world_kit.write_world_manifest(kdir, kit)
-    elif ttype == "ui_component":
-        kdir = ctx["root_dir"]
-        kit = ctx["kit"]
-        comp = next(c for c in kit["components"] if c["id"] == ctx["item_id"])
-        refined = apply_image_refinements(orig_frames[0], ops)
-        _save_png_atomic(refined, ctx["image_path"])
-        comp["width"] = refined.width
-        comp["height"] = refined.height
-        comp["refinement_ops"] = ops
-        comp["pivot_x"] = ops.get("pivot_x")
-        comp["pivot_y"] = ops.get("pivot_y")
-        kit["updated_at"] = now
-        version_history.reset_target_approval(ctx, "refine", now)
-        ui_kit.run_ui_kit_qa(kdir, kit)
-        ui_kit.save_ui_kit_raw(roots["ui_kits_root"], kit)
-        ui_kit.write_kit_manifest(kdir, kit)
-    elif ttype == "directional_direction":
-        kdir = ctx["root_dir"]
-        kit = ctx["kit"]
-        drec = next(d for d in kit["directions"] if d["direction"] == ctx["item_id"])
-        refined = apply_image_refinements(orig_frames[0], ops, preserve_size=orig_frames[0].size)
-        _save_png_atomic(refined, ctx["image_path"])
-        drec["width"] = refined.width
-        drec["height"] = refined.height
-        drec["refinement_ops"] = ops
-        mirrored_targets = directional_character.propagate_auto_mirror_direction(kdir, kit, ctx["item_id"], refined)
-        dir_imgs: dict[str, Image.Image] = {}
-        for d in kit.get("directions", []):
-            dp = kdir / d["file"]
-            if dp.is_file():
-                with Image.open(dp) as dim:
-                    dir_imgs[d["direction"]] = dim.convert("RGBA")
-        if dir_imgs:
-            strip = directional_character.build_turnaround_sheet(dir_imgs, kit["directions_list"], int(kit.get("cell_size") or 256))
-            _save_png_atomic(strip, kdir / str(kit.get("turnaround_sheet_file") or "assets/turnaround_sheet.png"))
-        kit["updated_at"] = now
-        version_history.reset_target_approval(ctx, "refine", now)
-        directional_character.run_directional_character_qa(kdir, kit)
-        directional_character.save_directional_kit_raw(roots["dir_kits_root"], kit)
-        directional_character.write_directional_manifest(kdir, kit)
-    elif ttype == "directional_clip":
-        kdir = ctx["root_dir"]
-        kit = ctx["kit"]
-        crec = next(c for c in kit["clips"] if c["clip_name"] == ctx["item_id"])
-        kept = _filter_frames(orig_frames, ops)
-        cell_size = orig_frames[0].size
-        refined_frames = [apply_image_refinements(fr, ops, preserve_size=cell_size) for fr in kept]
-        fps_val = int(ops["fps"]) if ops.get("fps") is not None else int(seq_meta.get("fps") or crec.get("fps") or 12)
-        loop_val = bool(ops["loop"]) if ops.get("loop") is not None else bool(seq_meta.get("loop", crec.get("loop", True)))
-        sheet, gif_frames, cols, rows, fmeta = _pack_sheet_and_gif(refined_frames, fps=fps_val, loop=loop_val, cols_limit=4, gif_bg=(27, 30, 36))
-        _save_png_atomic(sheet, ctx["sheet_path"])
-        gif_frames[0].save(
-            ctx["gif_path"],
-            save_all=True,
-            append_images=gif_frames[1:] if len(gif_frames) > 1 else [],
-            duration=max(30, int(round(1000.0 / fps_val))),
-            loop=0 if loop_val else 1,
-        )
-        new_meta = {**seq_meta, "columns": cols, "rows": rows, "frameCount": len(refined_frames), "fps": fps_val, "loop": loop_val, "frames": fmeta}
-        _write_json_atomic(ctx["anim_json_path"], new_meta)
-        crec["frame_count"] = len(refined_frames)
-        crec["fps"] = fps_val
-        crec["loop"] = loop_val
-        crec["refinement_ops"] = ops
-        mirrored_targets = directional_character.propagate_auto_mirror_clip(
-            kdir,
-            kit,
-            ctx["item_id"],
-            refined_frames,
-            fps=fps_val,
-            loop=loop_val,
-            seq_meta=seq_meta,
-            pack_fn=_pack_sheet_and_gif,
-            cols_limit=4,
-            gif_bg=(27, 30, 36),
-        )
-        try:
-            from studio_runtime import animation_timeline  # noqa: PLC0415
-        except ImportError:
-            import animation_timeline  # type: ignore[no-redef]
-        if int(ops.get("trim_start") or 0) > 0 or int(ops.get("trim_end") or 0) > 0 or ops.get("drop_frames"):
-            try:
-                animation_timeline.remap_timeline_after_filter(roots, target, len(orig_frames), ops)
-            except Exception:
-                pass
-        for mclip in mirrored_targets:
-            try:
-                animation_timeline.mirror_timeline_to_clip(
-                    roots,
-                    {"target_type": "directional_clip", "source_id": ctx["source_id"], "item_id": ctx["item_id"]},
-                    {"target_type": "directional_clip", "source_id": ctx["source_id"], "item_id": mclip},
+        if replay is not None:
+            return replay
+        if isinstance(ops_raw, dict):
+            unknown = sorted(str(k) for k in ops_raw.keys() if k not in _REFINEMENT_ROUTING_KEYS and k not in _VALID_REFINEMENT_OP_KEYS)
+            if unknown:
+                raise ValueError(
+                    f"Unknown refine_asset op(s): {', '.join(unknown)}. Nest valid ops inside 'ops' or use valid refinement op keys."
                 )
-            except Exception:
-                pass
-        kit["updated_at"] = now
-        version_history.reset_target_approval(ctx, "refine", now)
-        directional_character.run_directional_character_qa(kdir, kit)
-        directional_character.save_directional_kit_raw(roots["dir_kits_root"], kit)
-        directional_character.write_directional_manifest(kdir, kit)
-    else:
-        # vfx_kit
-        kdir = ctx["root_dir"]
-        kit = ctx["kit"]
-        kept = _filter_frames(orig_frames, ops)
-        fsz = int(kit["frame_size"])
-        refined_frames = [apply_image_refinements(fr, ops, preserve_size=(fsz, fsz)) for fr in kept]
-        fps_val = int(ops["fps"]) if ops.get("fps") is not None else int(seq_meta.get("fps") or kit["fps"])
-        loop_val = bool(ops["loop"]) if ops.get("loop") is not None else bool(seq_meta.get("loop", kit["loop"]))
-        sheet, gif_frames, cols, rows, _ = _pack_sheet_and_gif(refined_frames, fps=fps_val, loop=loop_val, cols_limit=8, gif_bg=(10, 13, 18))
+        ops = normalize_refinement_ops(ops_raw)
+        _ensure_backup(ctx)
+        ctx["can_revert"] = True
+        hist_before = version_history.ensure_initial_version(ctx)
+        pre_cursor = int(hist_before.get("cursor", 0))
+        pre_rgba_sha = _primary_live_rgba_sha256(ctx)
+        orig_frames, seq_meta = _load_working_source_frames(ctx)
+        ttype = ctx["target_type"]
+        now = _now_iso()
+        mirrored_targets: list[str] = []
+        lbl = _summarize_refine_label(ops)
+        refined_frames: list[Image.Image] = []
+        diff_metrics: dict[str, Any] | None = None
 
-        frames_dir = kdir / "assets" / "frames"
-        frames_dir.mkdir(parents=True, exist_ok=True)
-        for stale in frames_dir.glob("frame_*.png"):
-            stale.unlink(missing_ok=True)
-        frame_rels: list[str] = []
-        for idx, fr in enumerate(refined_frames):
-            rel = f"assets/frames/frame_{idx:02d}.png"
-            _save_png_atomic(fr, kdir / rel)
-            frame_rels.append(rel)
-
-        _save_png_atomic(sheet, kdir / str(kit["sheet_file"]))
-        gif_frames[0].save(
-            kdir / str(kit["gif_file"]),
-            save_all=True,
-            append_images=gif_frames[1:] if len(gif_frames) > 1 else [],
-            duration=max(16, int(round(1000.0 / fps_val))),
-            loop=0 if loop_val else 1,
-        )
-        kit["frame_count"] = len(refined_frames)
-        kit["cols"] = cols
-        kit["rows"] = rows
-        kit["fps"] = fps_val
-        kit["loop"] = loop_val
-        kit["frame_files"] = frame_rels
-        kit["refinement_ops"] = ops
-        kit["pivot_x"] = ops.get("pivot_x")
-        kit["pivot_y"] = ops.get("pivot_y")
-        kit["updated_at"] = now
-        version_history.reset_target_approval(ctx, "refine", now)
-        if int(ops.get("trim_start") or 0) > 0 or int(ops.get("trim_end") or 0) > 0 or ops.get("drop_frames"):
+        if ttype == "job_still":
+            refined = apply_image_refinements(orig_frames[0], ops)
+            diff_metrics = _compute_pixel_diff_metrics(orig_frames[0], refined, ops.get("region_box"))
+            if clean_op:
+                _begin_op_journal(
+                    ctx["backup_dir"],
+                    clean_op,
+                    action="refine",
+                    label=lbl,
+                    pre_cursor=pre_cursor,
+                    pre_rgba_sha256=pre_rgba_sha,
+                    expected_rgba_sha256=_hash_rgba_image(refined),
+                    version_details={"ops": ops},
+                    receipt_meta={"applied": True, "approval_reset": True, "effective_ops": ops, "diff_metrics": diff_metrics},
+                )
+            _save_png_atomic(refined, ctx["image_path"])
+            jdir = ctx["root_dir"]
+            refs = _load_job_refinements(jdir)
+            refs.setdefault("items", {})[ctx["item_id"]] = {"ops": ops, "updated_at": now}
+            _write_json_atomic(jdir / "refinements.json", refs)
+            version_history.reset_target_approval(ctx, "refine", now)
+            if int(ops.get("trim_start") or 0) > 0 or int(ops.get("trim_end") or 0) > 0 or ops.get("drop_frames"):
+                try:
+                    from studio_runtime import animation_timeline  # noqa: PLC0415
+                except ImportError:
+                    import animation_timeline  # type: ignore[no-redef]
+                try:
+                    animation_timeline.remap_timeline_after_filter(roots, target, len(orig_frames), ops)
+                except Exception:
+                    pass
+            if qa_runner:
+                qa_runner(jdir)
+        elif ttype == "job_animation":
+            kept, kept_indices = _filter_frames_with_indices(orig_frames, ops)
+            cell_size = orig_frames[0].size
+            refined_frames = [apply_image_refinements(fr, ops, preserve_size=cell_size) for fr in kept]
+            fps_val = int(ops["fps"]) if ops.get("fps") is not None else int(seq_meta.get("fps") or 12)
+            loop_val = bool(ops["loop"]) if ops.get("loop") is not None else bool(seq_meta.get("loop", True))
+            sheet, gif_frames, cols, rows, fmeta = _pack_sheet_and_gif(refined_frames, fps=fps_val, loop=loop_val, cols_limit=max(1, len(refined_frames)))
+            diff_metrics = _compute_pixel_diff_metrics(orig_frames[0], refined_frames[0], ops.get("region_box")) if refined_frames else None
+            if clean_op:
+                _begin_op_journal(
+                    ctx["backup_dir"],
+                    clean_op,
+                    action="refine",
+                    label=lbl,
+                    pre_cursor=pre_cursor,
+                    pre_rgba_sha256=pre_rgba_sha,
+                    expected_rgba_sha256=_hash_rgba_image(sheet),
+                    version_details={"ops": ops},
+                    receipt_meta={
+                        "applied": True,
+                        "approval_reset": True,
+                        "effective_ops": ops,
+                        **({"diff_metrics": diff_metrics} if diff_metrics is not None else {}),
+                    },
+                )
+            if ctx.get("board_path"):
+                _save_png_atomic(_build_frames_board(refined_frames), ctx["board_path"])
+            anim_stem = ctx["anim_json_path"].name[:-len("_animation.json")] if ctx["anim_json_path"].name.endswith("_animation.json") else ctx["anim_json_path"].stem
+            frames_subdir = ctx["root_dir"] / f"{anim_stem}_frames"
+            merged_fmeta, gif_durs = _merge_preserved_frame_meta(
+                fmeta,
+                seq_meta.get("frames") or [],
+                kept_indices,
+                fps_val=float(fps_val),
+                tick_rate=int(seq_meta.get("tickRate") or 60),
+                gif_frames=gif_frames,
+                frames_dir=frames_subdir,
+                updated_frames=refined_frames,
+            )
+            if frames_subdir.is_dir():
+                for idx_r, rf in enumerate(refined_frames):
+                    _save_png_atomic(rf, frames_subdir / f"frame_{idx_r:03d}.png")
+            _invalidate_stale_anim_review_media(ctx["root_dir"], anim_stem)
+            gif_frames[0].save(
+                ctx["gif_path"],
+                save_all=True,
+                append_images=gif_frames[1:] if len(gif_frames) > 1 else [],
+                duration=gif_durs if len(gif_durs) == len(gif_frames) else max(16, int(round(1000.0 / fps_val))),
+                loop=0 if loop_val else 1,
+            )
+            new_meta = {
+                **seq_meta,
+                "columns": cols,
+                "rows": rows,
+                "frameCount": len(refined_frames),
+                "fps": fps_val,
+                "loop": loop_val,
+                "frames": merged_fmeta,
+            }
+            if any(f.get("durationTicks") is not None for f in merged_fmeta):
+                new_meta["totalTicks"] = sum(int(f.get("durationTicks") or 1) for f in merged_fmeta)
+            if ops.get("pivot_x") is not None and ops.get("pivot_y") is not None:
+                new_meta["pivotX"] = ops["pivot_x"]
+                new_meta["pivotY"] = ops["pivot_y"]
+                new_meta["pivot_x"] = ops["pivot_x"]
+                new_meta["pivot_y"] = ops["pivot_y"]
+            _write_json_atomic(ctx["anim_json_path"], new_meta)
+            _save_png_atomic(sheet, ctx["sheet_path"])
+            jdir = ctx["root_dir"]
+            refs = _load_job_refinements(jdir)
+            refs.setdefault("items", {})[ctx["item_id"]] = {"ops": ops, "updated_at": now}
+            _write_json_atomic(jdir / "refinements.json", refs)
+            version_history.reset_target_approval(ctx, "refine", now)
+            if int(ops.get("trim_start") or 0) > 0 or int(ops.get("trim_end") or 0) > 0 or ops.get("drop_frames"):
+                try:
+                    from studio_runtime import animation_timeline  # noqa: PLC0415
+                except ImportError:
+                    import animation_timeline  # type: ignore[no-redef]
+                try:
+                    animation_timeline.remap_timeline_after_filter(roots, target, len(orig_frames), ops)
+                except Exception:
+                    pass
+            if qa_runner:
+                qa_runner(jdir)
+        elif ttype == "world_component":
+            kdir = ctx["root_dir"]
+            kit = ctx["kit"]
+            comp = next(c for c in kit["components"] if c["id"] == ctx["item_id"])
+            preserve = orig_frames[0].size if comp["kind"] in ("tile", "backdrop", "atlas") else None
+            refined = apply_image_refinements(orig_frames[0], ops, preserve_size=preserve)
+            diff_metrics = _compute_pixel_diff_metrics(orig_frames[0], refined, ops.get("region_box"))
+            if clean_op:
+                _begin_op_journal(
+                    ctx["backup_dir"],
+                    clean_op,
+                    action="refine",
+                    label=lbl,
+                    pre_cursor=pre_cursor,
+                    pre_rgba_sha256=pre_rgba_sha,
+                    expected_rgba_sha256=_hash_rgba_image(refined),
+                    version_details={"ops": ops},
+                    receipt_meta={"applied": True, "approval_reset": True, "effective_ops": ops, "diff_metrics": diff_metrics},
+                )
+            _save_png_atomic(refined, ctx["image_path"])
+            comp["width"] = refined.width
+            comp["height"] = refined.height
+            comp["refinement_ops"] = ops
+            comp["pivot_x"] = ops.get("pivot_x")
+            comp["pivot_y"] = ops.get("pivot_y")
+            if ctx["item_id"] in ("tile_primary", "tile_secondary"):
+                _rebuild_world_derived_atlas(kdir, kit)
+            kit["updated_at"] = now
+            version_history.reset_target_approval(ctx, "refine", now)
+            world_kit.run_world_kit_qa(kdir, kit)
+            world_kit.save_world_kit_raw(roots["worlds_root"], kit)
+            world_kit.write_world_manifest(kdir, kit)
+        elif ttype == "ui_component":
+            kdir = ctx["root_dir"]
+            kit = ctx["kit"]
+            comp = next(c for c in kit["components"] if c["id"] == ctx["item_id"])
+            refined = apply_image_refinements(orig_frames[0], ops)
+            diff_metrics = _compute_pixel_diff_metrics(orig_frames[0], refined, ops.get("region_box"))
+            if clean_op:
+                _begin_op_journal(
+                    ctx["backup_dir"],
+                    clean_op,
+                    action="refine",
+                    label=lbl,
+                    pre_cursor=pre_cursor,
+                    pre_rgba_sha256=pre_rgba_sha,
+                    expected_rgba_sha256=_hash_rgba_image(refined),
+                    version_details={"ops": ops},
+                    receipt_meta={"applied": True, "approval_reset": True, "effective_ops": ops, "diff_metrics": diff_metrics},
+                )
+            _save_png_atomic(refined, ctx["image_path"])
+            comp["width"] = refined.width
+            comp["height"] = refined.height
+            comp["refinement_ops"] = ops
+            comp["pivot_x"] = ops.get("pivot_x")
+            comp["pivot_y"] = ops.get("pivot_y")
+            kit["updated_at"] = now
+            version_history.reset_target_approval(ctx, "refine", now)
+            ui_kit.run_ui_kit_qa(kdir, kit)
+            ui_kit.save_ui_kit_raw(roots["ui_kits_root"], kit)
+            ui_kit.write_kit_manifest(kdir, kit)
+        elif ttype == "directional_direction":
+            kdir = ctx["root_dir"]
+            kit = ctx["kit"]
+            drec = next(d for d in kit["directions"] if d["direction"] == ctx["item_id"])
+            refined = apply_image_refinements(orig_frames[0], ops, preserve_size=orig_frames[0].size)
+            diff_metrics = _compute_pixel_diff_metrics(orig_frames[0], refined, ops.get("region_box"))
+            if clean_op:
+                _begin_op_journal(
+                    ctx["backup_dir"],
+                    clean_op,
+                    action="refine",
+                    label=lbl,
+                    pre_cursor=pre_cursor,
+                    pre_rgba_sha256=pre_rgba_sha,
+                    expected_rgba_sha256=_hash_rgba_image(refined),
+                    version_details={"ops": ops},
+                    receipt_meta={"applied": True, "approval_reset": True, "effective_ops": ops, "diff_metrics": diff_metrics},
+                )
+            drec["width"] = refined.width
+            drec["height"] = refined.height
+            drec["refinement_ops"] = ops
+            mirrored_targets = directional_character.propagate_auto_mirror_direction(kdir, kit, ctx["item_id"], refined)
+            _save_png_atomic(refined, ctx["image_path"])
+            dir_imgs: dict[str, Image.Image] = {}
+            for d in kit.get("directions", []):
+                dp = kdir / d["file"]
+                if dp.is_file():
+                    with Image.open(dp) as dim:
+                        dir_imgs[d["direction"]] = dim.convert("RGBA")
+            if dir_imgs:
+                strip = directional_character.build_turnaround_sheet(dir_imgs, kit["directions_list"], int(kit.get("cell_size") or 256))
+                _save_png_atomic(strip, kdir / str(kit.get("turnaround_sheet_file") or "assets/turnaround_sheet.png"))
+            kit["updated_at"] = now
+            version_history.reset_target_approval(ctx, "refine", now)
+            directional_character.run_directional_character_qa(kdir, kit)
+            directional_character.save_directional_kit_raw(roots["dir_kits_root"], kit)
+            directional_character.write_directional_manifest(kdir, kit)
+        elif ttype == "directional_clip":
+            kdir = ctx["root_dir"]
+            kit = ctx["kit"]
+            crec = next(c for c in kit["clips"] if c["clip_name"] == ctx["item_id"])
+            kept = _filter_frames(orig_frames, ops)
+            cell_size = orig_frames[0].size
+            refined_frames = [apply_image_refinements(fr, ops, preserve_size=cell_size) for fr in kept]
+            fps_val = int(ops["fps"]) if ops.get("fps") is not None else int(seq_meta.get("fps") or crec.get("fps") or 12)
+            loop_val = bool(ops["loop"]) if ops.get("loop") is not None else bool(seq_meta.get("loop", crec.get("loop", True)))
+            sheet, gif_frames, cols, rows, fmeta = _pack_sheet_and_gif(refined_frames, fps=fps_val, loop=loop_val, cols_limit=4, gif_bg=(27, 30, 36))
+            diff_metrics = _compute_pixel_diff_metrics(orig_frames[0], refined_frames[0], ops.get("region_box")) if refined_frames else None
+            if clean_op:
+                _begin_op_journal(
+                    ctx["backup_dir"],
+                    clean_op,
+                    action="refine",
+                    label=lbl,
+                    pre_cursor=pre_cursor,
+                    pre_rgba_sha256=pre_rgba_sha,
+                    expected_rgba_sha256=_hash_rgba_image(sheet),
+                    version_details={"ops": ops},
+                    receipt_meta={
+                        "applied": True,
+                        "approval_reset": True,
+                        "effective_ops": ops,
+                        **({"diff_metrics": diff_metrics} if diff_metrics is not None else {}),
+                    },
+                )
+            gif_frames[0].save(
+                ctx["gif_path"],
+                save_all=True,
+                append_images=gif_frames[1:] if len(gif_frames) > 1 else [],
+                duration=max(30, int(round(1000.0 / fps_val))),
+                loop=0 if loop_val else 1,
+            )
+            new_meta = {**seq_meta, "columns": cols, "rows": rows, "frameCount": len(refined_frames), "fps": fps_val, "loop": loop_val, "frames": fmeta}
+            _write_json_atomic(ctx["anim_json_path"], new_meta)
+            _save_png_atomic(sheet, ctx["sheet_path"])
+            crec["frame_count"] = len(refined_frames)
+            crec["fps"] = fps_val
+            crec["loop"] = loop_val
+            crec["refinement_ops"] = ops
+            mirrored_targets = directional_character.propagate_auto_mirror_clip(
+                kdir,
+                kit,
+                ctx["item_id"],
+                refined_frames,
+                fps=fps_val,
+                loop=loop_val,
+                seq_meta=seq_meta,
+                pack_fn=_pack_sheet_and_gif,
+                cols_limit=4,
+                gif_bg=(27, 30, 36),
+            )
             try:
                 from studio_runtime import animation_timeline  # noqa: PLC0415
             except ImportError:
                 import animation_timeline  # type: ignore[no-redef]
-            try:
-                animation_timeline.remap_timeline_after_filter(roots, target, len(orig_frames), ops)
-            except Exception:
-                pass
-        vfx_kit.run_vfx_kit_qa(kdir, kit)
-        vfx_kit.save_vfx_kit_raw(roots["vfx_root"], kit)
-        vfx_kit.write_vfx_manifest(kdir, kit)
+            if int(ops.get("trim_start") or 0) > 0 or int(ops.get("trim_end") or 0) > 0 or ops.get("drop_frames"):
+                try:
+                    animation_timeline.remap_timeline_after_filter(roots, target, len(orig_frames), ops)
+                except Exception:
+                    pass
+            for mclip in mirrored_targets:
+                try:
+                    animation_timeline.mirror_timeline_to_clip(
+                        roots,
+                        {"target_type": "directional_clip", "source_id": ctx["source_id"], "item_id": ctx["item_id"]},
+                        {"target_type": "directional_clip", "source_id": ctx["source_id"], "item_id": mclip},
+                    )
+                except Exception:
+                    pass
+            kit["updated_at"] = now
+            version_history.reset_target_approval(ctx, "refine", now)
+            directional_character.run_directional_character_qa(kdir, kit)
+            directional_character.save_directional_kit_raw(roots["dir_kits_root"], kit)
+            directional_character.write_directional_manifest(kdir, kit)
+        else:
+            # vfx_kit
+            kdir = ctx["root_dir"]
+            kit = ctx["kit"]
+            kept = _filter_frames(orig_frames, ops)
+            fsz = int(kit["frame_size"])
+            refined_frames = [apply_image_refinements(fr, ops, preserve_size=(fsz, fsz)) for fr in kept]
+            fps_val = int(ops["fps"]) if ops.get("fps") is not None else int(seq_meta.get("fps") or kit["fps"])
+            loop_val = bool(ops["loop"]) if ops.get("loop") is not None else bool(seq_meta.get("loop", kit["loop"]))
+            sheet, gif_frames, cols, rows, _ = _pack_sheet_and_gif(refined_frames, fps=fps_val, loop=loop_val, cols_limit=8, gif_bg=(10, 13, 18))
+            diff_metrics = _compute_pixel_diff_metrics(orig_frames[0], refined_frames[0], ops.get("region_box")) if refined_frames else None
+            if clean_op:
+                _begin_op_journal(
+                    ctx["backup_dir"],
+                    clean_op,
+                    action="refine",
+                    label=lbl,
+                    pre_cursor=pre_cursor,
+                    pre_rgba_sha256=pre_rgba_sha,
+                    expected_rgba_sha256=_hash_rgba_image(sheet),
+                    version_details={"ops": ops},
+                    receipt_meta={
+                        "applied": True,
+                        "approval_reset": True,
+                        "effective_ops": ops,
+                        **({"diff_metrics": diff_metrics} if diff_metrics is not None else {}),
+                    },
+                )
 
-    _invalidate_stale_materials(ctx)
-    version_history.record_version(ctx, action="refine", label=_summarize_refine_label(ops), details={"ops": ops})
-    info = inspect_target(roots, target, include_images=include_images)
-    info["applied"] = True
-    info["approval_reset"] = True
-    info["effective_ops"] = ops
-    if ttype in ("job_still", "world_component", "ui_component", "directional_direction"):
-        with Image.open(ctx["image_path"]) as cur_after_im:
-            info["diff_metrics"] = _compute_pixel_diff_metrics(orig_frames[0], cur_after_im, ops.get("region_box"))
-    elif ttype in ("job_animation", "directional_clip") and refined_frames:
-        info["diff_metrics"] = _compute_pixel_diff_metrics(orig_frames[0], refined_frames[0], ops.get("region_box"))
-    if ttype in ("directional_direction", "directional_clip"):
-        info["auto_mirrored_targets"] = mirrored_targets
-    if operation_id:
-        info["operation_id"] = str(operation_id).strip()
-        info["idempotent_replay"] = False
-        _save_op_receipt(ctx["backup_dir"], operation_id, info)
-    return info
+            frames_dir = kdir / "assets" / "frames"
+            frames_dir.mkdir(parents=True, exist_ok=True)
+            for stale in frames_dir.glob("frame_*.png"):
+                stale.unlink(missing_ok=True)
+            frame_rels: list[str] = []
+            for idx, fr in enumerate(refined_frames):
+                rel = f"assets/frames/frame_{idx:02d}.png"
+                _save_png_atomic(fr, kdir / rel)
+                frame_rels.append(rel)
+
+            gif_frames[0].save(
+                kdir / str(kit["gif_file"]),
+                save_all=True,
+                append_images=gif_frames[1:] if len(gif_frames) > 1 else [],
+                duration=max(16, int(round(1000.0 / fps_val))),
+                loop=0 if loop_val else 1,
+            )
+            _save_png_atomic(sheet, kdir / str(kit["sheet_file"]))
+            kit["frame_count"] = len(refined_frames)
+            kit["cols"] = cols
+            kit["rows"] = rows
+            kit["fps"] = fps_val
+            kit["loop"] = loop_val
+            kit["frame_files"] = frame_rels
+            kit["refinement_ops"] = ops
+            kit["pivot_x"] = ops.get("pivot_x")
+            kit["pivot_y"] = ops.get("pivot_y")
+            kit["updated_at"] = now
+            version_history.reset_target_approval(ctx, "refine", now)
+            if int(ops.get("trim_start") or 0) > 0 or int(ops.get("trim_end") or 0) > 0 or ops.get("drop_frames"):
+                try:
+                    from studio_runtime import animation_timeline  # noqa: PLC0415
+                except ImportError:
+                    import animation_timeline  # type: ignore[no-redef]
+                try:
+                    animation_timeline.remap_timeline_after_filter(roots, target, len(orig_frames), ops)
+                except Exception:
+                    pass
+            vfx_kit.run_vfx_kit_qa(kdir, kit)
+            vfx_kit.save_vfx_kit_raw(roots["vfx_root"], kit)
+            vfx_kit.write_vfx_manifest(kdir, kit)
+
+        _invalidate_stale_materials(ctx)
+        if clean_op:
+            _mark_op_journal_files_committed(ctx["backup_dir"], clean_op)
+
+        receipt_meta: dict[str, Any] = {
+            "applied": True,
+            "approval_reset": True,
+            "effective_ops": ops,
+        }
+        if diff_metrics is not None:
+            receipt_meta["diff_metrics"] = diff_metrics
+        if ttype in ("directional_direction", "directional_clip"):
+            receipt_meta["auto_mirrored_targets"] = mirrored_targets
+
+        v_details: dict[str, Any] = {"ops": ops}
+        if clean_op:
+            v_details["operation_id"] = clean_op
+            v_details["receipt_meta"] = receipt_meta
+
+        version_history.record_version(ctx, action="refine", label=lbl, details=v_details, operation_id=clean_op)
+        info = inspect_target(roots, target, include_images=include_images)
+        for mk, mv in receipt_meta.items():
+            info[mk] = mv
+        if clean_op:
+            info["operation_id"] = clean_op
+            info["idempotent_replay"] = False
+            _save_op_receipt(ctx["backup_dir"], clean_op, info)
+            _clear_op_journal(ctx["backup_dir"], clean_op)
+        return info
 
 
 def revert_target(
