@@ -7,8 +7,8 @@ services:
     container_name: game-asset-studio
     restart: unless-stopped
     cpus: "10"
-    mem_limit: 24g
-    memswap_limit: 28g
+    mem_limit: 46g
+    memswap_limit: 54g
     ports:
       - "127.0.0.1:8188:8188"
     shm_size: "16gb"

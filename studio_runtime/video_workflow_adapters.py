@@ -303,7 +303,15 @@ def validate_graph_against_comfy_schema(
                                 errors.append(
                                     f"Socket type mismatch on node {nid!r} ({ctype}).{in_k}: expected {exp_t}, got {got_t} from {src_nid!r} ({src_cls}[{src_slot}])."
                                 )
-            elif check_combos and matched_spec is not None and not (isinstance(in_v, str) and TOKEN_INLINE_RE.search(in_v)):
+            elif (
+                check_combos
+                and matched_spec is not None
+                and not (isinstance(in_v, str) and TOKEN_INLINE_RE.search(in_v))
+                and not (
+                    ctype in ("LoadImage", "LoadImageMask", "LoadAudio", "LoadVideo", "VHS_LoadVideo", "VHS_LoadAudioUpload")
+                    and in_k in ("image", "audio", "video", "file")
+                )
+            ):
                 if isinstance(matched_spec, (list, tuple)) and matched_spec and isinstance(matched_spec[0], list):
                     allowed_vals = [str(x) for x in matched_spec[0]]
                     if allowed_vals and str(in_v) not in allowed_vals:
@@ -340,6 +348,8 @@ def probe_comfy_video_capabilities(
     clips = _extract_combo_choices(obj_info, "CLIPLoader", "clip_name")
     clip_types = _extract_combo_choices(obj_info, "CLIPLoader", "type")
     vaes = _extract_combo_choices(obj_info, "VAELoader", "vae_name")
+    loras = _extract_combo_choices(obj_info, "LoraLoaderModelOnly", "lora_name")
+    ksampler_samplers = _extract_combo_choices(obj_info, "KSampler", "sampler_name")
 
     all_diff = [*unets, *gguf_unets, *ckpts]
     h3_unet, has_h3_unet = _pick_matching_model(
@@ -379,6 +389,15 @@ def probe_comfy_video_capabilities(
             r"minimax.*audio.*vae",
         ),
         "minimax_h3_audio_vae_fp32.safetensors",
+    )
+    h3_turbo_lora, has_h3_turbo_lora = _pick_matching_model(
+        loras,
+        (
+            r"minimax.*h3.*fl2v.*turbo.*8step",
+            r"minimax.*h3.*fl2v.*turbo.*4step",
+            r"minimax.*h3.*turbo",
+        ),
+        "",
     )
     ltx_ckpt, has_ltx_ckpt = _pick_matching_model(
         all_diff,
@@ -453,6 +472,8 @@ def probe_comfy_video_capabilities(
         "detected_nodes": {
             "h3_conditioning": h3_cond_node,
             "h3_sigma_shift": "MiniMaxH3SigmaShift" if "MiniMaxH3SigmaShift" in node_names else None,
+            "lora_loader_model_only": "LoraLoaderModelOnly" if "LoraLoaderModelOnly" in node_names else None,
+            "h3_preferred_sampler": "res_multistep" if "res_multistep" in ksampler_samplers else "euler",
             "audio_decode": audio_decode_node,
             "audio_save": audio_save_node,
             "video_save": video_save_node,
@@ -463,10 +484,12 @@ def probe_comfy_video_capabilities(
             "minimax_h3_clip": h3_clip,
             "minimax_h3_video_vae": h3_vid_vae,
             "minimax_h3_audio_vae": h3_aud_vae,
+            "minimax_h3_turbo_lora": h3_turbo_lora if has_h3_turbo_lora else None,
             "has_h3_unet": has_h3_unet,
             "has_h3_clip": has_h3_clip,
             "has_h3_video_vae": has_h3_vid_vae,
             "has_h3_audio_vae": has_h3_aud_vae,
+            "has_h3_turbo_lora": has_h3_turbo_lora,
             "ltx_checkpoint": ltx_ckpt,
             "ltx_clip": ltx_clip,
             "wan_high_unet": wan_hi,
@@ -1079,15 +1102,28 @@ def build_minimax_h3_workflow(
     res_models = caps.get("resolved_models") or {}
 
     unet_name = str(ov.get("unet_name") or res_models.get("minimax_h3_unet") or "minimax_h3_fl2va_pruned_int8_convrot.safetensors")
-    clip_name = str(ov.get("clip_name") or res_models.get("minimax_h3_clip") or "qwen3vl_32b_minimax_h3_int8_convrot.safetensors")
-    vid_vae_name = str(ov.get("video_vae_name") or res_models.get("minimax_h3_video_vae") or "minimax_h3_video_vae_fp16.safetensors")
+    clip_name = str(ov.get("clip_name") or res_models.get("minimax_h3_clip") or "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors")
+    vid_vae_name = str(ov.get("video_vae_name") or res_models.get("minimax_h3_video_vae") or "minimax_h3_video_vae_int8_convrot.safetensors")
     aud_vae_name = str(ov.get("audio_vae_name") or res_models.get("minimax_h3_audio_vae") or "minimax_h3_audio_vae_fp32.safetensors")
+    turbo_lora_name = str(ov.get("turbo_lora_name") or res_models.get("minimax_h3_turbo_lora") or "").strip()
 
     w32 = _round_multiple(width, 32, 384, 1344)
     h32 = _round_multiple(height, 32, 384, 1344)
     h3_len = snap_minimax_h3_frames(frames, target_frames=target_frames, fps=fps)
-    eff_steps = max(4, int(steps or 6))
+    use_turbo_lora = bool(
+        turbo_lora_name
+        and det_nodes.get("lora_loader_model_only") == "LoraLoaderModelOnly"
+        and int(steps or 8) <= 12
+    )
+    if use_turbo_lora:
+        eff_steps = 4 if "4step" in turbo_lora_name.lower() else max(6, min(10, int(steps or 8)))
+    elif caps.get("comfy_reachable") and not turbo_lora_name and int(steps or 0) < 12:
+        # Without the 4/8-step Turbo LoRA installed on a live ComfyUI server, base H3 requires ~20 steps
+        eff_steps = 20
+    else:
+        eff_steps = max(4, int(steps or 8))
     eff_cfg = float(cfg if cfg is not None else 1.0)
+    sampler_name = str(ov.get("sampler_name") or det_nodes.get("h3_preferred_sampler") or "euler")
 
     # Official native `MiniMaxH3ImageToVideo` handles BOTH 1-frame I2V and 2-frame FL2VA (`first_frame` + `last_frame`)
     cond_class = str(ov.get("conditioning_class") or det_nodes.get("h3_conditioning") or "MiniMaxH3ImageToVideo")
@@ -1138,14 +1174,22 @@ def build_minimax_h3_workflow(
 
     graph["7"] = {"class_type": cond_class, "inputs": cond_inputs}
 
+    model_cursor: list[Any] = ["1", 0]
+    if use_turbo_lora:
+        graph["15"] = {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {"model": model_cursor, "lora_name": turbo_lora_name, "strength_model": 1.0},
+        }
+        model_cursor = ["15", 0]
+
     if det_nodes.get("h3_sigma_shift") == "MiniMaxH3SigmaShift" or not caps.get("comfy_reachable"):
         graph["8"] = {
             "class_type": "MiniMaxH3SigmaShift",
-            "inputs": {"model": ["1", 0], "shift_video": 12.0, "shift_audio": 3.0},
+            "inputs": {"model": model_cursor, "shift_video": 12.0, "shift_audio": 3.0},
         }
         model_ref: list[Any] = ["8", 0]
     else:
-        model_ref = ["1", 0]
+        model_ref = model_cursor
 
     graph["9"] = {
         "class_type": "KSampler",
@@ -1153,7 +1197,7 @@ def build_minimax_h3_workflow(
             "seed": int(seed),
             "steps": eff_steps,
             "cfg": eff_cfg,
-            "sampler_name": "euler",
+            "sampler_name": sampler_name,
             "scheduler": "simple",
             "denoise": 1.0,
             "model": model_ref,
@@ -1219,6 +1263,9 @@ def build_minimax_h3_workflow(
         "clip_name": clip_name,
         "video_vae_name": vid_vae_name,
         "audio_vae_name": aud_vae_name if audio_wired else None,
+        "turbo_lora_name": turbo_lora_name if use_turbo_lora else None,
+        "sampler_name": sampler_name,
+        "steps": eff_steps,
         "audio_wired": audio_wired,
         "width": w32,
         "height": h32,

@@ -55,7 +55,10 @@ def _official_native_comfy_h3_schema() -> dict[str, Any]:
         "CLIPLoader": {
             "input": {
                 "required": {
-                    "clip_name": [["qwen3vl_32b_minimax_h3_int8_convrot.safetensors"]],
+                    "clip_name": [[
+                        "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+                        "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+                    ]],
                     "type": [["stable_diffusion", "wan", "ltxv", "minimax"]],
                 },
                 "optional": {"device": [["default", "cpu"]]},
@@ -66,12 +69,23 @@ def _official_native_comfy_h3_schema() -> dict[str, Any]:
             "input": {
                 "required": {
                     "vae_name": [[
+                        "minimax_h3_video_vae_int8_convrot.safetensors",
                         "minimax_h3_video_vae_fp16.safetensors",
                         "minimax_h3_audio_vae_fp32.safetensors",
                     ]]
                 }
             },
             "output": ["VAE"],
+        },
+        "LoraLoaderModelOnly": {
+            "input": {
+                "required": {
+                    "model": ["MODEL"],
+                    "lora_name": [["minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors"]],
+                    "strength_model": ["FLOAT"],
+                }
+            },
+            "output": ["MODEL"],
         },
         "LoadImage": {
             "input": {"required": {"image": ["STRING"]}},
