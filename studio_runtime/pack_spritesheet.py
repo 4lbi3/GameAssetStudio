@@ -56,8 +56,7 @@ def _black_flood_alpha(rgb_in: Image.Image, bg_thresh: int = 22) -> np.ndarray:
     seed[:, 0] = mask[:, 0]
     seed[:, -1] = mask[:, -1]
     exterior = ndimage.binary_propagation(seed, mask=mask)
-    alpha = np.where(exterior, 0, 255).astype(np.uint8)
-    return remove_tiny_islands(alpha, cutoff=24)
+    return np.where(exterior, 0, 255).astype(np.uint8)
 
 
 def make_checkerboard(width: int, height: int, step: int = 16) -> Image.Image:
@@ -87,10 +86,13 @@ def _is_intentional_detached_detail(
     comp_rgb: np.ndarray,
     comp_alpha: np.ndarray,
     bg_rgb: np.ndarray,
+    *,
+    main_area: int = 20000,
 ) -> bool:
     """Distinguish intentional sparks, embers, lightning, and crisp props from faint BiRefNet matte crumbs."""
     size = int(comp_alpha.size)
-    if size < 6:
+    min_emissive_px = max(1, min(6, int(round(main_area * 0.00005))))
+    if size < min_emissive_px:
         return False
     max_alpha = int(comp_alpha.max())
     if max_alpha < 95:
@@ -106,16 +108,18 @@ def _is_intentional_detached_detail(
     p90_val = float(np.percentile(cmax, 90))
     p90_sat = float(np.percentile(sat, 90))
 
-    # 1. Emissive / vibrant VFX details (fire sparks, embers, electricity, magic motes — including soft-glowing edges)
+    # 1. Emissive / vibrant VFX details (fire sparks, embers, electricity, magic motes — at any resolution)
     if (p90_val >= 0.52 and p90_sat >= 0.30) or p90_val >= 0.80:
         return True
 
-    # 2. Deliberate crisp opaque accessories, projectiles, or debris (>= 16px with solid core, distinct from matte)
+    # 2. Deliberate crisp opaque accessories, projectiles, or debris (scaled proportionally to sprite body size)
+    min_prop_px = max(4, min(16, int(round(main_area * 0.00018))))
+    min_solid_px = max(3, int(round(min_prop_px * 0.70)))
     solid_px = int((comp_alpha >= 185).sum())
     mean_alpha = float(comp_alpha.mean())
     bg_vec = np.asarray(bg_rgb, dtype=np.float32).reshape(1, 3)
     p75_matte_dist = float(np.percentile(np.linalg.norm(comp_rgb.astype(np.float32) - bg_vec, axis=1), 75))
-    if size >= 16 and solid_px >= 12 and mean_alpha >= 175.0 and p75_matte_dist >= 24.0:
+    if size >= min_prop_px and solid_px >= min_solid_px and mean_alpha >= 175.0 and p75_matte_dist >= 24.0:
         return True
 
     return False
@@ -128,7 +132,7 @@ def _clean_cell_stray_alpha_islands(
     bg_rgb: np.ndarray | tuple[float, float, float] = (27.0, 30.0, 36.0),
     return_stats: bool = False,
 ) -> Image.Image | tuple[Image.Image, dict]:
-    """Clean BiRefNet matting specks on a sprite cell while protecting sparks, lightning, and crisp props in `auto` mode."""
+    """Clean BiRefNet matting specks on an RGBA frame/cell while protecting sparks, lightning, and crisp props in `auto`."""
     norm_mode = normalize_island_cleanup_mode(mode)
     empty_stats = {"mode": norm_mode, "islands_removed": 0, "pixels_removed": 0, "detached_preserved": 0}
     if norm_mode == "off":
@@ -156,7 +160,9 @@ def _clean_cell_stray_alpha_islands(
             continue
         if norm_mode == "auto":
             cmask = labeled == cid
-            if _is_intentional_detached_detail(arr[:, :, :3][cmask], arr[:, :, 3][cmask], bg_arr):
+            if _is_intentional_detached_detail(
+                arr[:, :, :3][cmask], arr[:, :, 3][cmask], bg_arr, main_area=main_area
+            ):
                 preserved_count += 1
                 continue
         drop_ids.append(cid)
@@ -345,7 +351,7 @@ def _temporal_clean_rgba_frames(rgba_frames: list[Image.Image]) -> list[Image.Im
         prev_a = alphas[max(0, i - 1)]
         cur_a = alphas[i]
         next_a = alphas[min(n - 1, i + 1)]
-        fringe = (cur_a > 12) & (cur_a < 230)
+        fringe = (cur_a > 12) & (cur_a < 230) & ((prev_a > 8) | (next_a > 8))
         if fringe.any():
             med_a = np.median(np.stack([prev_a, cur_a, next_a], axis=0), axis=0).astype(np.uint8)
             cur_a = cur_a.copy()
@@ -535,8 +541,6 @@ def pack_animation(
                 refined_alphas = [np.clip(np.rint(p * 255.0), 0, 255).astype(np.uint8) for p in raw_probs]
 
             for fpath, rgb_arr, alpha_arr in zip(unique_files, raw_rgbs, refined_alphas):
-                if clean_mode != "off":
-                    alpha_arr = remove_tiny_islands(alpha_arr, cutoff=24)
                 alpha_arr[alpha_arr < 12] = 0
                 bg_rgb = estimate_matte_rgb(rgb_arr, alpha_arr)
                 alpha_arr = punch_interior_matte_pockets(rgb_arr, alpha_arr, bg_rgb, tol=22, min_area_frac=0.0025)
@@ -552,9 +556,11 @@ def pack_animation(
                 rgb_arr[alpha_arr == 0] = 0
                 rgba_unique.append(Image.fromarray(np.dstack([rgb_arr, alpha_arr]), mode="RGBA"))
         else:
-            for fpath in unique_files:
+            for idx_f, fpath in enumerate(unique_files):
                 rgb_in = _get_cached_rgb(fpath, raw_cache)
                 rgb_arr = np.asarray(rgb_in, dtype=np.uint8).copy()
+                if idx_f == 0:
+                    bg_est_shared = estimate_matte_rgb(rgb_arr, None)
                 if cutout == "black":
                     alpha_arr = _black_flood_alpha(rgb_in)
                 else:
@@ -577,14 +583,39 @@ def pack_animation(
 
     if cutout == "birefnet" and len(rgba_unique) >= 3:
         rgba_unique = _temporal_clean_rgba_frames(rgba_unique)
-        bboxes = []
+
+    # Snapshot pre-island-removal RGBA frames BEFORE any island removal pass runs!
+    rgba_uncleaned_base: list[Image.Image] = [im.copy() for im in rgba_unique]
+    raw_bboxes: list[tuple[int, int, int, int]] = []
+    for rim_raw in rgba_uncleaned_base:
+        arr_raw = np.asarray(rim_raw, dtype=np.uint8)
+        ys_r, xs_r = np.where(arr_raw[:, :, 3] > 24)
+        if len(xs_r):
+            raw_bboxes.append((int(xs_r.min()), int(ys_r.min()), int(xs_r.max()) + 1, int(ys_r.max()) + 1))
+        else:
+            raw_bboxes.append((0, 0, rim_raw.width, rim_raw.height))
+
+    raw_pass_islands_removed = 0
+    raw_pass_pixels_removed = 0
+    if cutout in ("birefnet", "black") and clean_mode != "off":
+        cleaned_raw_list: list[Image.Image] = []
         for rim_u in rgba_unique:
-            arr_u = np.asarray(rim_u, dtype=np.uint8)
-            ys_u, xs_u = np.where(arr_u[:, :, 3] > 24)
-            if len(xs_u):
-                bboxes.append((int(xs_u.min()), int(ys_u.min()), int(xs_u.max()) + 1, int(ys_u.max()) + 1))
-            else:
-                bboxes.append((0, 0, rim_u.width, rim_u.height))
+            c_im, r_st = _clean_cell_stray_alpha_islands(
+                rim_u, mode=clean_mode, bg_rgb=bg_est_shared, return_stats=True
+            )  # type: ignore[misc]
+            raw_pass_islands_removed += int(r_st["islands_removed"])
+            raw_pass_pixels_removed += int(r_st["pixels_removed"])
+            cleaned_raw_list.append(c_im)
+        rgba_unique = cleaned_raw_list
+
+    bboxes = []
+    for rim_u in rgba_unique:
+        arr_u = np.asarray(rim_u, dtype=np.uint8)
+        ys_u, xs_u = np.where(arr_u[:, :, 3] > 24)
+        if len(xs_u):
+            bboxes.append((int(xs_u.min()), int(ys_u.min()), int(xs_u.max()) + 1, int(ys_u.max()) + 1))
+        else:
+            bboxes.append((0, 0, rim_u.width, rim_u.height))
 
     # Shared union bounding box stabilizes sprite scale and baseline across all frames
     u_x0 = max(0, min(b[0] for b in bboxes) - 4)
@@ -593,6 +624,13 @@ def pack_animation(
     u_y1 = min(rgba_unique[0].height, max(b[3] for b in bboxes) + 4)
     union_w = max(1, u_x1 - u_x0)
     union_h = max(1, u_y1 - u_y0)
+
+    ru_x0 = max(0, min(b[0] for b in raw_bboxes) - 4)
+    ru_y0 = max(0, min(b[1] for b in raw_bboxes) - 4)
+    ru_x1 = min(rgba_uncleaned_base[0].width, max(b[2] for b in raw_bboxes) + 4)
+    ru_y1 = min(rgba_uncleaned_base[0].height, max(b[3] for b in raw_bboxes) + 4)
+    raw_union_w = max(1, ru_x1 - ru_x0)
+    raw_union_h = max(1, ru_y1 - ru_y0)
 
     # Objective motion metric between start frame and peak frame inside foreground bbox
     peak_idx = (len(rgba_unique) - 1) if (pingpong or fold_recovery) else (len(rgba_unique) // 2)
@@ -608,8 +646,8 @@ def pack_animation(
 
     unique_cells: list[Image.Image] = []
     uncleaned_unique_cells: list[Image.Image] = []
-    total_islands_removed = 0
-    total_pixels_removed = 0
+    total_islands_removed = raw_pass_islands_removed
+    total_pixels_removed = raw_pass_pixels_removed
     total_detached_preserved = 0
     if pixel_art_grid > 0:
         try:
@@ -645,26 +683,47 @@ def pack_animation(
             alpha_cutoff=128,
             lock_to_first_frame=bool(lock_palette_to_frame0 and len(down_crops) > 1),
         )
-        for crop_px in q_crops:
+        if raw_pass_pixels_removed > 0:
+            r_scale_g = work_span / float(max(raw_union_w, raw_union_h))
+            rtw_g = max(1, int(round(raw_union_w * r_scale_g)))
+            rth_g = max(1, int(round(raw_union_h * r_scale_g)))
+            rox_g = (pixel_art_grid - rtw_g) // 2
+            roy_g = (pixel_art_grid - grid_margin - rth_g) if anchor == "bottom-center" else ((pixel_art_grid - rth_g) // 2)
+            raw_down_crops = [
+                _pe.downsample_pixel_art_native(rframe.crop((ru_x0, ru_y0, ru_x1, ru_y1)), rtw_g, rth_g, alpha_cutoff=128)
+                for rframe in rgba_uncleaned_base
+            ]
+            _, raw_q_crops = _pe.quantize_oklab_kcentroid(
+                raw_down_crops,
+                n_colors=max(4, pixel_colors),
+                alpha_cutoff=128,
+                lock_to_first_frame=bool(lock_palette_to_frame0 and len(raw_down_crops) > 1),
+            )
+        else:
+            raw_q_crops = []
+            rox_g, roy_g = ox_g, oy_g
+
+        for idx_c, crop_px in enumerate(q_crops):
             if cutout == "birefnet":
-                if clean_mode != "off":
-                    cpx_arr = np.asarray(crop_px.convert("RGBA"), dtype=np.uint8).copy()
-                    if (cpx_arr[:, :, 3] > 127).any():
-                        cpx_arr[:, :, 3] = remove_tiny_islands(cpx_arr[:, :, 3], cutoff=127)
-                        cpx_arr[cpx_arr[:, :, 3] == 0, :3] = 0
-                        crop_px = Image.fromarray(cpx_arr, "RGBA")
                 crop_px = _pe.fill_interior_holes(crop_px, max_hole_frac=0.04)
             cell_g = Image.new("RGBA", (pixel_art_grid, pixel_art_grid), (0, 0, 0, 0))
             _alpha_composite_clipped(cell_g, crop_px, ox_g, oy_g)
-            raw_cell = cell_g.resize((cell_size, cell_size), Image.Resampling.NEAREST) if cell_size != pixel_art_grid else cell_g
-            uncleaned_unique_cells.append(raw_cell)
-            if cutout == "birefnet" and clean_mode != "off":
-                cell, c_st = _clean_cell_stray_alpha_islands(raw_cell, mode=clean_mode, bg_rgb=bg_est_shared, return_stats=True)  # type: ignore[misc]
+            cell_pre_p2 = cell_g.resize((cell_size, cell_size), Image.Resampling.NEAREST) if cell_size != pixel_art_grid else cell_g
+            if raw_pass_pixels_removed > 0 and idx_c < len(raw_q_crops):
+                rc_px = _pe.fill_interior_holes(raw_q_crops[idx_c], max_hole_frac=0.04) if cutout == "birefnet" else raw_q_crops[idx_c]
+                rc_g = Image.new("RGBA", (pixel_art_grid, pixel_art_grid), (0, 0, 0, 0))
+                _alpha_composite_clipped(rc_g, rc_px, rox_g, roy_g)
+                uncleaned_unique_cells.append(rc_g.resize((cell_size, cell_size), Image.Resampling.NEAREST) if cell_size != pixel_art_grid else rc_g)
+            else:
+                uncleaned_unique_cells.append(cell_pre_p2)
+
+            if cutout in ("birefnet", "black") and clean_mode != "off":
+                cell, c_st = _clean_cell_stray_alpha_islands(cell_pre_p2, mode=clean_mode, bg_rgb=bg_est_shared, return_stats=True)  # type: ignore[misc]
                 total_islands_removed += int(c_st["islands_removed"])
                 total_pixels_removed += int(c_st["pixels_removed"])
                 total_detached_preserved += int(c_st["detached_preserved"])
             else:
-                cell = raw_cell
+                cell = cell_pre_p2
             unique_cells.append(cell)
     else:
         max_span = max(16, cell_size - pad_margin * 2)
@@ -693,20 +752,37 @@ def pack_animation(
             th = max(1, int(round(union_h * scale)))
             ox = (cell_size - tw) // 2
             oy = (cell_size - pad_margin - th) if anchor == "bottom-center" else ((cell_size - th) // 2)
-        for frame in rgba_unique:
+
+        r_scale = max_span / float(max(raw_union_w, raw_union_h))
+        rtw = max(1, int(round(raw_union_w * r_scale)))
+        rth = max(1, int(round(raw_union_h * r_scale)))
+        rox = (cell_size - rtw) // 2
+        roy = (cell_size - pad_margin - rth) if anchor == "bottom-center" else ((cell_size - rth) // 2)
+
+        for idx_c, frame in enumerate(rgba_unique):
             crop_arr = np.asarray(frame.crop((u_x0, u_y0, u_x1, u_y1)), dtype=np.uint8)
             rs_rgb, rs_a = resize_premultiplied_rgba(crop_arr[:, :, :3], crop_arr[:, :, 3], (tw, th))
             crop = Image.fromarray(np.dstack([rs_rgb, rs_a]), mode="RGBA")
-            raw_cell = Image.new("RGBA", (cell_size, cell_size), (0, 0, 0, 0))
-            _alpha_composite_clipped(raw_cell, crop, ox, oy)
-            uncleaned_unique_cells.append(raw_cell)
-            if cutout == "birefnet" and clean_mode != "off":
-                cell, c_st = _clean_cell_stray_alpha_islands(raw_cell, mode=clean_mode, bg_rgb=bg_est_shared, return_stats=True)  # type: ignore[misc]
+            cell_pre_p2 = Image.new("RGBA", (cell_size, cell_size), (0, 0, 0, 0))
+            _alpha_composite_clipped(cell_pre_p2, crop, ox, oy)
+
+            if raw_pass_pixels_removed > 0:
+                rcrop_arr = np.asarray(rgba_uncleaned_base[idx_c].crop((ru_x0, ru_y0, ru_x1, ru_y1)), dtype=np.uint8)
+                rrs_rgb, rrs_a = resize_premultiplied_rgba(rcrop_arr[:, :, :3], rcrop_arr[:, :, 3], (rtw, rth))
+                rcrop = Image.fromarray(np.dstack([rrs_rgb, rrs_a]), mode="RGBA")
+                raw_cell = Image.new("RGBA", (cell_size, cell_size), (0, 0, 0, 0))
+                _alpha_composite_clipped(raw_cell, rcrop, rox, roy)
+                uncleaned_unique_cells.append(raw_cell)
+            else:
+                uncleaned_unique_cells.append(cell_pre_p2)
+
+            if cutout in ("birefnet", "black") and clean_mode != "off":
+                cell, c_st = _clean_cell_stray_alpha_islands(cell_pre_p2, mode=clean_mode, bg_rgb=bg_est_shared, return_stats=True)  # type: ignore[misc]
                 total_islands_removed += int(c_st["islands_removed"])
                 total_pixels_removed += int(c_st["pixels_removed"])
                 total_detached_preserved += int(c_st["detached_preserved"])
             else:
-                cell = raw_cell
+                cell = cell_pre_p2
             unique_cells.append(cell)
 
     unique_raw_indices = [raw_index_by_path[fp] for fp in unique_files]

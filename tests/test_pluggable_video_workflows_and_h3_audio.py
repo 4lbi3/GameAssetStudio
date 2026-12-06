@@ -1460,9 +1460,12 @@ async def test_h3_single_input_auto_fl2va_loop_flag_and_cell_stray_island_cleanu
     with Image.open(out_auto / "spark_auto_sheet.png") as sh_a, Image.open(out_auto / "spark_auto_sheet_uncleaned.png") as sh_u:
         cell0_clean = np.asarray(sh_a.convert("RGBA"))[:256, :256]
         cell0_unclean = np.asarray(sh_u.convert("RGBA"))[:256, :256]
-        # 8x8 fire spark preserved in cleaned sheet; matte ghost stripped in cleaned sheet yet preserved in `_sheet_uncleaned.png`!
-        assert int((cell0_clean[:, :, 3] > 200).sum()) > int((np.asarray(cell)[:, :, 3] > 200).sum()) + 100
-        assert int((cell0_unclean[:, :, 3] > 24).sum()) > int((cell0_clean[:, :, 3] > 24).sum())
+        _, n_clean_comp = pack_spritesheet.ndimage.label(cell0_clean[:, :, 3] > 24)
+        _, n_unclean_comp = pack_spritesheet.ndimage.label(cell0_unclean[:, :, 3] > 24)
+        # Clean sheet keeps hero + 8x8 fire spark + 8x8 electric spark + 8x8 prop (4 components);
+        # `_sheet_uncleaned.png` retains those 4 PLUS the 2 pre-cleanup matte ghosts (6 components)!
+        assert n_clean_comp == 4
+        assert n_unclean_comp == 6
 
     # Mode B: `off` -> zero pixels removed!
     out_off = tmp_path / "packed_off"
@@ -1485,8 +1488,89 @@ async def test_h3_single_input_auto_fl2va_loop_flag_and_cell_stray_island_cleanu
     )
     assert meta_strict["alphaIslandCleanup"]["mode"] == "strict"
     assert (out_strict / "spark_strict_sheet_uncleaned.png").is_file()
-    with Image.open(out_strict / "spark_strict_sheet_uncleaned.png") as sh_st_u, Image.open(out_strict / "spark_strict_sheet.png") as sh_st_c:
-        assert int((np.asarray(sh_st_u.convert("RGBA"))[:, :, 3] > 200).sum()) > int((np.asarray(sh_st_c.convert("RGBA"))[:, :, 3] > 200).sum())
+    with Image.open(out_strict / "spark_strict_sheet.png") as sh_st_c, Image.open(out_strict / "spark_strict_sheet_uncleaned.png") as sh_st_u:
+        _, n_st_c = pack_spritesheet.ndimage.label(np.asarray(sh_st_c.convert("RGBA"))[:256, :256, 3] > 24)
+        _, n_st_u = pack_spritesheet.ndimage.label(np.asarray(sh_st_u.convert("RGBA"))[:256, :256, 3] > 24)
+        assert n_st_c == 1 and n_st_u == 6
+
+    # 4. Codex exact 512x512 full-pipeline regression:
+    #    512x512 image with a 300x300 opaque body (90,000 px, where legacy 0.001*90000=90px threshold used to erase 64px!)
+    #    and a detached 8x8 bright orange spark (64 px).
+    raw_512_dir = tmp_path / "codex_512_spark_only"
+    raw_512_dir.mkdir()
+    rgb_512 = np.full((512, 512, 3), (27, 30, 36), dtype=np.uint8)
+    alpha_512 = np.zeros((512, 512), dtype=np.uint8)
+    # 300x300 opaque character body at [140:440, 140:440]
+    rgb_512[140:440, 140:440] = (90, 130, 195)
+    alpha_512[140:440, 140:440] = 255
+    # Detached 8x8 bright orange spark at [60:68, 60:68] (64 visible pixels!)
+    rgb_512[60:68, 60:68] = (255, 140, 20)
+    alpha_512[60:68, 60:68] = 255
+    for f_i in range(4):
+        Image.fromarray(rgb_512, "RGB").save(raw_512_dir / f"f_{f_i:04d}.png")
+
+    monkeypatch.setattr(
+        pack_spritesheet,
+        "predict_alpha_birefnet",
+        lambda rgb_im, model_path=None, session=None: Image.fromarray(alpha_512, "L"),
+    )
+
+    # 4A. `auto` MUST preserve all 64 spark pixels per frame (both at 1:1 512 cell and downscaled 256 cell) with 0 removals!
+    out_512_auto = tmp_path / "codex_512_auto"
+    meta_512_auto = pack_spritesheet.pack_animation(
+        raw_512_dir, out_512_auto, "hero512_auto",
+        cell_size=512, cols=2, fps=12, loop=False, pingpong=False, target_frames=4,
+        anchor="center", cutout="birefnet", pad_margin=16, session="dummy_sess",
+        temporal_matting="auto", clean_stray_islands="auto",
+    )
+    assert meta_512_auto["alphaIslandCleanup"]["islandsRemoved"] == 0
+    assert meta_512_auto["alphaIslandCleanup"]["pixelsRemoved"] == 0
+    assert meta_512_auto["alphaIslandCleanup"]["detachedDetailsPreserved"] == 4
+    assert not (out_512_auto / "hero512_auto_sheet_uncleaned.png").exists()
+    with Image.open(out_512_auto / "hero512_auto_sheet.png") as sh512:
+        sh_arr = np.asarray(sh512.convert("RGBA"))
+        for idx_cell in range(4):
+            rr, rc = divmod(idx_cell, 2)
+            cell_slice = sh_arr[rr * 512 : (rr + 1) * 512, rc * 512 : (rc + 1) * 512]
+            labeled_c, n_c = pack_spritesheet.ndimage.label(cell_slice[:, :, 3] > 24)
+            assert n_c == 2, f"Expected body + detached 8x8 spark (2 components) in frame {idx_cell}, got {n_c}"
+            comp_sizes = sorted(int(x) for x in np.bincount(labeled_c.ravel())[1:])
+            assert comp_sizes[0] >= 50, f"Spark shrunk/vanished in frame {idx_cell}: sizes={comp_sizes}"
+
+    # Also verify downscaled 256x256 cell + 64x64 pixel-art grid preserve the detached spark in `auto`!
+    out_256_auto = tmp_path / "codex_256_auto"
+    meta_256_auto = pack_spritesheet.pack_animation(
+        raw_512_dir, out_256_auto, "hero256_auto",
+        cell_size=256, cols=2, fps=12, loop=False, pingpong=False, target_frames=4,
+        anchor="center", cutout="birefnet", pad_margin=12, session="dummy_sess",
+        temporal_matting="auto", clean_stray_islands="auto",
+    )
+    assert meta_256_auto["alphaIslandCleanup"]["islandsRemoved"] == 0
+    assert meta_256_auto["alphaIslandCleanup"]["pixelsRemoved"] == 0
+    assert meta_256_auto["alphaIslandCleanup"]["detachedDetailsPreserved"] == 4
+
+    # 4B. Destructive `strict` on the same 512x512 (300x300 body + 8x8 spark) input MUST record the Pass-1 removal
+    #     (`islandsRemoved == 4`, `pixelsRemoved == 256`) AND retain a recoverable `_sheet_uncleaned.png` with the spark intact!
+    out_512_strict = tmp_path / "codex_512_strict"
+    meta_512_strict = pack_spritesheet.pack_animation(
+        raw_512_dir, out_512_strict, "hero512_strict",
+        cell_size=512, cols=2, fps=12, loop=False, pingpong=False, target_frames=4,
+        anchor="center", cutout="birefnet", pad_margin=16, session="dummy_sess",
+        temporal_matting="auto", clean_stray_islands="strict",
+    )
+    assert meta_512_strict["alphaIslandCleanup"]["islandsRemoved"] == 4
+    assert meta_512_strict["alphaIslandCleanup"]["pixelsRemoved"] == 256
+    assert meta_512_strict["uncleanedSpriteSheet"] == "hero512_strict_sheet_uncleaned.png"
+    assert (out_512_strict / "hero512_strict_sheet_uncleaned.png").is_file()
+    with Image.open(out_512_strict / "hero512_strict_sheet.png") as sh_clean, Image.open(out_512_strict / "hero512_strict_sheet_uncleaned.png") as sh_backup:
+        c0_clean = np.asarray(sh_clean.convert("RGBA"))[:512, :512]
+        c0_backup = np.asarray(sh_backup.convert("RGBA"))[:512, :512]
+        _, n_clean = pack_spritesheet.ndimage.label(c0_clean[:, :, 3] > 24)
+        lbl_bak, n_backup = pack_spritesheet.ndimage.label(c0_backup[:, :, 3] > 24)
+        assert n_clean == 1  # spark stripped in strict sheet
+        assert n_backup == 2  # spark retained in recoverable uncleaned backup sheet!
+        bak_sizes = sorted(int(x) for x in np.bincount(lbl_bak.ravel())[1:])
+        assert bak_sizes[0] >= 50
 
     # HTTP validation for `cleanStrayIslands`
     async with TestClient(TestServer(app)) as client2:
