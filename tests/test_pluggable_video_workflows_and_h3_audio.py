@@ -1339,3 +1339,80 @@ def test_custom_workflow_30fps_video_png_sequence_and_vfr_timestamps_sync(
     # Frame 8 in constant 16 FPS occupies [0.500s, 0.5625s]; 0.805s is 20% into frame 8 ([0.800, 0.825]) -> ~0.5125s!
     assert onset_vfr == pytest.approx(0.5125, abs=0.020), f"VFR marker landed at {onset_vfr:.4f}s instead of ~0.5125s!"
 
+
+@pytest.mark.asyncio
+async def test_h3_single_input_auto_fl2va_loop_flag_and_cell_stray_island_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out_root = tmp_path / "output"
+    jobs_root = out_root / "jobs"
+    src_jid = "20261206_210000_hero_src"
+    src_dir = jobs_root / src_jid
+    src_dir.mkdir(parents=True)
+    _make_sprite_rgba(128, 128).save(src_dir / "hero_rgba.png", "PNG")
+
+    monkeypatch.setattr(ui_server, "OUTPUT_ROOT", out_root)
+    monkeypatch.setattr(ui_server, "JOBS_ROOT", jobs_root)
+    monkeypatch.setattr(ui_server, "PROJECTS_ROOT", out_root / "projects")
+    monkeypatch.setattr(ui_server, "CHARACTERS_ROOT", out_root / "characters")
+
+    state = ui_server.StudioState()
+    captured_manifests: list[dict[str, Any]] = []
+
+    async def _capture_enqueue(**kwargs: Any) -> dict[str, Any]:
+        mp = Path(kwargs["manifest_path"])
+        captured_manifests.append(json.loads(mp.read_text(encoding="utf-8")))
+        return {"queued": True, "queue_position": 1}
+
+    monkeypatch.setattr(state, "enqueue_batch_job", _capture_enqueue)
+    app = ui_server.build_app(state)
+    async with TestClient(TestServer(app)) as client:
+        # 1. Single-input `preset="attack"` + `loopMode="forward_loop"` on `minimax_h3` -> auto-anchors `end` (`flf2v`) + `loop=True`!
+        r1 = await client.post(
+            "/api/run/animate",
+            json={
+                "sourceJobId": src_jid,
+                "sourceFile": "hero_rgba.png",
+                "preset": "attack",
+                "loopMode": "forward_loop",
+                "videoBackend": "minimax_h3",
+                "prompt": "slash attack",
+            },
+        )
+        assert r1.status == 200
+        anim1 = captured_manifests[-1]["animations"][0]
+        assert anim1["animMode"] == "flf2v"
+        assert anim1["end"] == str(src_dir / "hero_rgba.png")
+        assert anim1["loop"] is True
+        assert anim1["closeCyclicLoop"] is True
+
+        # 2. Single-input `preset="attack"` with default `loopMode="auto"` on `minimax_h3` -> auto-anchors `end` (`flf2v`) + one-shot `loop=False`!
+        r2 = await client.post(
+            "/api/run/animate",
+            json={
+                "sourceJobId": src_jid,
+                "sourceFile": "hero_rgba.png",
+                "preset": "attack",
+                "videoBackend": "minimax_h3",
+                "prompt": "slash attack",
+            },
+        )
+        assert r2.status == 200
+        anim2 = captured_manifests[-1]["animations"][0]
+        assert anim2["animMode"] == "flf2v"
+        assert anim2["end"] == str(src_dir / "hero_rgba.png")
+        assert anim2["loop"] is False
+
+    # 3. Verify `_clean_cell_stray_alpha_islands` removes <80px detached alpha crumbs while keeping the main sprite intact
+    cell = _make_sprite_rgba(256, 256)
+    arr = np.asarray(cell, dtype=np.uint8).copy()
+    arr[10:15, 10:15] = (255, 200, 40, 220)   # 25px detached stray crumb
+    arr[240:244, 230:235] = (255, 120, 20, 180)  # 20px detached stray crumb
+    dirty_cell = Image.fromarray(arr, "RGBA")
+    from studio_runtime import asset_qa
+    assert asset_qa._count_stray_islands(np.asarray(dirty_cell)[:, :, 3] > 24)[0] == 2
+    cleaned_cell = pack_spritesheet._clean_cell_stray_alpha_islands(dirty_cell)
+    assert asset_qa._count_stray_islands(np.asarray(cleaned_cell)[:, :, 3] > 24)[0] == 0
+
+

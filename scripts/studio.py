@@ -1807,9 +1807,20 @@ def free_comfy_memory(base_url: str, unload_models: bool = False, force_gc: bool
     try:
         http_json(
             f"{base_url}/free",
-            data={"unload_models": unload_models, "free_memory": bool(force_gc)},
+            data={"unload_models": unload_models, "free_memory": bool(force_gc or unload_models)},
             timeout=10,
         )
+        if unload_models:
+            # ComfyUI processes `/free` flags asynchronously on its worker loop; wait briefly so CUDA cache
+            # actually releases before host/container BiRefNet (`onnxruntime-gpu`) allocates VRAM.
+            free_mb = get_comfy_free_vram_mb(base_url)
+            if free_mb is not None and free_mb < 9000.0:
+                deadline = time.perf_counter() + 3.0
+                while time.perf_counter() < deadline:
+                    time.sleep(0.15)
+                    cur_free = get_comfy_free_vram_mb(base_url)
+                    if cur_free is None or cur_free >= 9000.0:
+                        break
     except Exception:
         pass
 

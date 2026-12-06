@@ -1134,6 +1134,23 @@ def build_minimax_h3_workflow(
         else {"class_type": "UNETLoader", "inputs": {"unet_name": unet_name, "weight_dtype": "default"}}
     )
 
+    _cam_cues = ("stationary camera", "orthographic", "camera pan", "camera orbit", "cinematic camera")
+    eff_prompt_text = (
+        prompt_text
+        if (bool(ov.get("raw_prompt")) or any(c in prompt_text.lower() for c in _cam_cues))
+        else (
+            "Locked orthographic 2D game sprite view, stationary camera, keep character in its exact original 2D facing plane "
+            f"with zero camera rotation or turn toward viewer: {prompt_text}"
+        )
+    )
+    eff_neg_text = negative_text or ""
+    if "turning toward camera" not in eff_neg_text.lower():
+        eff_neg_text = (
+            f"{eff_neg_text}, 3D camera orbit, turning toward camera, perspective shift"
+            if eff_neg_text
+            else "3D camera orbit, turning toward camera, perspective shift"
+        )
+
     graph: dict[str, dict[str, Any]] = {
         "1": unet_loader_node,
         "2": {
@@ -1150,14 +1167,14 @@ def build_minimax_h3_workflow(
         },
         "5": {
             "class_type": "CLIPTextEncode",
-            "inputs": {"text": negative_text or "", "clip": ["2", 0]},
+            "inputs": {"text": eff_neg_text, "clip": ["2", 0]},
         },
     }
 
     cond_inputs: dict[str, Any] = {
         "clip": ["2", 0],
         "vae": ["3", 0],
-        "prompt": prompt_text,
+        "prompt": eff_prompt_text,
         "width": w32,
         "height": h32,
         "length": h3_len,

@@ -70,6 +70,30 @@ def make_checkerboard(width: int, height: int, step: int = 16) -> Image.Image:
     return Image.fromarray(arr, "RGB")
 
 
+def _clean_cell_stray_alpha_islands(cell_im: Image.Image) -> Image.Image:
+    """Remove tiny detached BiRefNet alpha specks (< max(80px, 0.55% of main body)) on a packed sprite cell."""
+    arr = np.asarray(cell_im.convert("RGBA"), dtype=np.uint8)
+    fg = arr[:, :, 3] > 24
+    if int(fg.sum()) < 32:
+        return cell_im
+    labeled, num_feat = ndimage.label(fg)
+    if num_feat <= 1:
+        return cell_im
+    sizes = np.bincount(labeled.ravel())
+    sizes[0] = 0
+    main_area = int(sizes.max())
+    thresh = max(80, math.ceil(main_area * 0.0055))
+    tiny = (sizes > 0) & (sizes < thresh) & (sizes < main_area)
+    if not tiny.any():
+        return cell_im
+    cleaned = arr.copy()
+    drop_mask = tiny[labeled]
+    cleaned[drop_mask] = 0
+    dilated_drop = ndimage.binary_dilation(drop_mask, iterations=2) & (cleaned[:, :, 3] <= 24)
+    cleaned[dilated_drop] = 0
+    return Image.fromarray(cleaned, mode="RGBA")
+
+
 def select_evenly(files: list[Path], count: int) -> list[Path]:
     if count >= len(files):
         return list(files)
@@ -533,6 +557,8 @@ def pack_animation(
             cell_g = Image.new("RGBA", (pixel_art_grid, pixel_art_grid), (0, 0, 0, 0))
             _alpha_composite_clipped(cell_g, crop_px, ox_g, oy_g)
             cell = cell_g.resize((cell_size, cell_size), Image.Resampling.NEAREST) if cell_size != pixel_art_grid else cell_g
+            if cutout == "birefnet":
+                cell = _clean_cell_stray_alpha_islands(cell)
             unique_cells.append(cell)
     else:
         max_span = max(16, cell_size - pad_margin * 2)
@@ -567,6 +593,8 @@ def pack_animation(
             crop = Image.fromarray(np.dstack([rs_rgb, rs_a]), mode="RGBA")
             cell = Image.new("RGBA", (cell_size, cell_size), (0, 0, 0, 0))
             _alpha_composite_clipped(cell, crop, ox, oy)
+            if cutout == "birefnet":
+                cell = _clean_cell_stray_alpha_islands(cell)
             unique_cells.append(cell)
 
     unique_raw_indices = [raw_index_by_path[fp] for fp in unique_files]

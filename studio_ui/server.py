@@ -5610,6 +5610,31 @@ def build_app(state: StudioState) -> web.Application:
             anim_defaults["sourceFps"] = src_fps_val
             anim_item["sourceFps"] = src_fps_val
 
+        # Honor explicit `loopMode="forward_loop"` even when an end keyframe (e.g. start==end FL2VA loop) is supplied
+        if loop_mode == "forward_loop" and preset not in ("death", "turn180") and not keyframe_chain:
+            anim_item["loop"] = True
+            anim_item["pingpong"] = False
+            anim_item["closeCyclicLoop"] = True
+
+        # MiniMax H3 is a 39+ frame cinematic video model: when no separate end keyframe is given on side-on combat/loop
+        # presets (`idle`, `walk_cycle`, `attack`, `hurt`), automatically anchor `last_frame` to the hero stance (`flf2v`)
+        # so the character stays strictly in its 2D facing plane instead of rotating toward the camera!
+        if (
+            video_backend == "minimax_h3"
+            and end_path is None
+            and not keyframe_chain
+            and preset not in ("death", "transition_one_way", "turn180", "walk_around")
+        ):
+            want_loop_h3 = preset in ("idle", "walk_cycle") or loop_mode in ("forward_loop", "pingpong")
+            is_pp_h3 = loop_mode == "pingpong"
+            anim_item["animMode"] = "flf2v"
+            anim_item["end"] = str(src_path)
+            anim_item["chainedFlf2v"] = False
+            anim_item["trimStatic"] = False
+            anim_item["loop"] = want_loop_h3
+            anim_item["pingpong"] = is_pp_h3
+            anim_item["closeCyclicLoop"] = bool(want_loop_h3 and not is_pp_h3)
+
         avail_mc = _available_wan_motion_controls() if video_backend == "wan2.2" else {}
         mc_req = str(anim_item.get("motionControl") or "auto").strip().lower()
         if video_backend == "wan2.2" and mc_req in ("fun_control", "vace") and not avail_mc.get(mc_req):
