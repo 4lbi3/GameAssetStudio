@@ -9,8 +9,10 @@ Presets:
                        8-step/4-step Lightning LoRAs + Qwen TE/VAE + BiRefNet RGBA cutout).
   blackwell (~35 GB) : RTX 50-series native FP4 pack (Qwen-2512 NVFP4 + Qwen-Edit NVFP4 +
                        8-step/4-step Lightning LoRAs + Qwen TE/VAE + BiRefNet RGBA cutout).
-  anim      (+35 GB) : Wan 2.2 14B FP8 sprite & VFX flipbook animation models.
-  full     (~145 GB) : Starter + AA Q6_K + Blackwell NVFP4 + FLUX.2 Klein + Wan 2.2 animations.
+  anim       (+35 GB) : Wan 2.2 14B FP8 sprite & VFX flipbook animation models (Apache 2.0).
+  minimax_h3 (+39 GB) : Official Comfy-Org MiniMax H3 FL2VA + 32 kHz Stereo Audio + 8-step Turbo LoRA
+                        (MiniMax H3 community license — verify commercial/regional terms).
+  full      (~145 GB) : Starter + AA Q6_K + Blackwell NVFP4 + FLUX.2 Klein + Wan 2.2 animations.
 """
 
 from __future__ import annotations
@@ -269,6 +271,52 @@ DOWNLOADS: list[dict[str, Any]] = [
         "rel_dest": "diffusion_models/wan2.2_fun_control_low_noise_14B_fp8_scaled.safetensors",
         "expected_bytes": 14296064656,
     },
+    # --- Optional MiniMax H3 Video + Native 32 kHz Stereo Audio Suite (MiniMax H3 Community License) ---
+    {
+        "id": "h3_audio_vae",
+        "group": "minimax_h3",
+        "presets": {"minimax_h3"},
+        "name": "MiniMax H3 Stereo Audio VAE FP32 (MiniMax H3 Community License)",
+        "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors",
+        "rel_dest": "vae/minimax_h3_audio_vae_fp32.safetensors",
+        "expected_bytes": 605254808,
+    },
+    {
+        "id": "h3_video_vae",
+        "group": "minimax_h3",
+        "presets": {"minimax_h3"},
+        "name": "MiniMax H3 Video VAE INT8 ConvRot (MiniMax H3 Community License)",
+        "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors",
+        "rel_dest": "vae/minimax_h3_video_vae_int8_convrot.safetensors",
+        "expected_bytes": 2811065184,
+    },
+    {
+        "id": "h3_turbo_8step",
+        "group": "minimax_h3",
+        "presets": {"minimax_h3"},
+        "name": "MiniMax H3 FL2V Turbo 8-Step LoRA BF16 (MiniMax H3 Community License)",
+        "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+        "rel_dest": "loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+        "expected_bytes": 1956193000,
+    },
+    {
+        "id": "h3_qwen3vl_nvfp4",
+        "group": "minimax_h3",
+        "presets": {"minimax_h3"},
+        "name": "MiniMax H3 Qwen3-VL 32B NVFP4 AWQ Text/Vision Encoder (MiniMax H3 Community License)",
+        "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "rel_dest": "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "expected_bytes": 15687142551,
+    },
+    {
+        "id": "h3_fl2va_int8",
+        "group": "minimax_h3",
+        "presets": {"minimax_h3"},
+        "name": "MiniMax H3 FL2VA Pruned INT8 ConvRot Diffusion Model (MiniMax H3 Community License)",
+        "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+        "rel_dest": "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+        "expected_bytes": 20970379616,
+    },
 ]
 
 WORKFLOWS: list[dict[str, str]] = [
@@ -294,8 +342,8 @@ WORKFLOWS: list[dict[str, str]] = [
     },
 ]
 
-VALID_GROUPS = ("all", "core", "aa", "flux", "birefnet", "anim", "anim_nvfp4", "fast_q4", "fast_nvfp4", "control")
-VALID_PRESETS = ("starter", "blackwell", "anim", "full")
+VALID_GROUPS = ("all", "core", "aa", "flux", "birefnet", "anim", "anim_nvfp4", "minimax_h3", "fast_q4", "fast_nvfp4", "control")
+VALID_PRESETS = ("starter", "blackwell", "anim", "minimax_h3", "full")
 
 
 def select_items(preset: str | None, target: str | None) -> list[dict[str, Any]]:
@@ -304,7 +352,7 @@ def select_items(preset: str | None, target: str | None) -> list[dict[str, Any]]
         return [it for it in DOWNLOADS if p in it["presets"]]
     t = (target or "starter").strip().lower()
     if t == "all":
-        return [it for it in DOWNLOADS if it["group"] != "control"]
+        return [it for it in DOWNLOADS if it["group"] not in ("control", "minimax_h3")]
     return [it for it in DOWNLOADS if it["group"] == t]
 
 
@@ -393,7 +441,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--preset",
         choices=VALID_PRESETS,
         default=None,
-        help="Recommended bundle: starter (RTX 30/40/50 GGUF ~37 GB), blackwell (RTX 50 NVFP4 ~35 GB), anim (Wan 2.2 +35 GB), full (all).",
+        help="Recommended bundle: starter (~37 GB), blackwell (~35 GB), anim (Wan 2.2 +35 GB), minimax_h3 (H3 + Stereo Audio +39 GB), full (Apache/MIT all).",
     )
     p.add_argument(
         "--target",

@@ -1,6 +1,6 @@
 # Game Asset Studio
 
-**Open-source, subscription-free local 2D & 2.5D game asset production suite — sprites, 4/8-dir `Wan 2.2` animations, 47-tile autotiles, 2D normal-map lighting, modular bone rigs, game audio, Godot 4 live-sync, and a 126-tool MCP server on a single consumer GPU.**
+**Open-source, subscription-free local 2D & 2.5D game asset production suite — sprites, 4/8-dir `Wan 2.2` & `MiniMax H3` (with synced stereo audio) animations, pluggable ComfyUI video workflows, 47-tile autotiles, 2D normal-map lighting, modular bone rigs, game audio, Godot 4 live-sync, and a 126-tool MCP server on a single consumer GPU.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![GPU: NVIDIA 12-16GB+ VRAM](https://img.shields.io/badge/GPU-RTX%2030%2F40%2F50%20(12--16GB%2B)-76b900.svg)](#hardware--compatibility)
@@ -39,8 +39,9 @@ Most AI game-art scripts stop at generating raw square PNGs. **Game Asset Studio
    - Text-to-sprite (`Qwen-Image-2512`), GPU `BiRefNet` transparent RGBA cutouts, halo/matte cleanup, and OKLab palette-locked pixel grids (`EPX` / nearest-neighbor).
    - Reference-locked 11-pose fighting/RPG character kits (`Qwen-Image-Edit-2511`), custom OpenPose skeleton editors, and `2dir`/`4dir`/`8dir` turnarounds.
    - **Modular 2D Rig Studio:** Slice hero sprites or custom equipment PNGs onto hierarchical 2D skeletons (`humanoid_standard`, `quadruped_standard`, `flying_standard`) with action & transition clips.
-2. **Wan 2.2 14B Sprite Animations & VFX Flipbooks**
-   - Two-phase High→Low `Wan 2.2 14B` I2V, FLF2V, and multi-keyframe combo chains (`4–48` frames), constant-scale bounding-box registration, foot-slide/seam/identity QA, external sprite-sheet ingest, and frame timeline editors with frame-accurate `.tres` durations.
+2. **Sprite Animations, Pluggable Video Workflows & Synced MiniMax H3 Audio**
+   - Two-phase High→Low `Wan 2.2 14B` I2V, FLF2V, and multi-keyframe combo chains (`4–48` frames), constant-scale bounding-box registration, spark/prop-preserving non-destructive cutout cleanup (`auto` / `off` / `strict` with `_sheet_uncleaned.png` backups), foot-slide/seam/identity QA, external sprite-sheet ingest, and frame timeline editors.
+   - **Pluggable Local Video Backends (`wan2.2` | `minimax_h3` | `ltx_video` | `custom_workflow`):** Run native `MiniMax H3` (`MiniMaxH3ImageToVideo` + 8-step Turbo LoRA + 32 kHz stereo audio WSOLA-retimed onto the packed sprite sheet & Godot 4 timeline), `LTX-Video`, or bring any ComfyUI **Workflow → Export (API)** JSON with automatic container FPS/timestamp probing.
 3. **Worlds, 47-Tile Autotiles & Interactive Scene Assembler**
    - Strictly orthographic seamless terrain/water tiles, 47-tile blob / isometric / side-scroller autotile atlases, isolated world props, horizontal-wrap parallax backdrops, collision painting, and playable 2D scene assembly.
 4. **UI Kits & Visual HUD Layout Builder**
@@ -91,8 +92,11 @@ python scripts/download_models.py --preset starter --in-docker
 # OR RTX 50-Series Native Blackwell FP4 Pack (~35 GB):
 python scripts/download_models.py --preset blackwell --in-docker
 
-# Optional: Add Wan 2.2 14B Sprite & VFX Animation Suite (+35 GB):
+# Optional: Add Wan 2.2 14B Sprite & VFX Animation Suite (+35 GB, Apache 2.0):
 python scripts/download_models.py --preset anim --in-docker
+
+# Optional: Add MiniMax H3 Video + Synced 32 kHz Stereo Audio Suite (+39 GB, 16 GB+ VRAM / 64 GB RAM; verify MiniMax H3 license terms):
+python scripts/download_models.py --preset minimax_h3 --in-docker
 ```
 
 ### 3. Open the Studio
