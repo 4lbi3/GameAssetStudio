@@ -95,6 +95,8 @@ const state = {
   scPainting: false,
   editingProfileMeta: { quant: "nvfp4", steps: 20, cfg: 3.5, easyCache: 0.15, noLightning: true, mode: "concept", builtin: false, file: "" },
   job: { running: false, stage: "idle", kind: "stills" },
+  comfy: { ws_connected: false, active_node_label: "Idle", step_value: 0, step_max: 0, step_it_s: null, queue_remaining: 0 },
+  _jobProgress: { jobId: null, maxPct: 0, stageStartedMs: 0, lastStage: "", lastRunning: false, lastNotifiedJobId: null, lastCompletedJobId: null, lastCompletedKind: null, ticker: null, syncAtMs: 0, baseElapsedS: 0 },
   queue: { paused: false, active_job_id: null, queued_count: 0, items: [] },
   comfyQueueRemaining: 0,
   compareKeyA: "",
@@ -112,10 +114,10 @@ const STILLS_STAGES = [
   ["complete", "5. Ready"],
 ];
 const ANIM_STAGES = [
-  ["encode", "1. Encode"],
-  ["wan_high", "2. Motion High"],
-  ["wan_low", "3. Motion Low"],
-  ["pack", "4. Sheet Pack"],
+  ["encode", "1. Prep"],
+  ["wan_high", "2. Generate"],
+  ["wan_low", "3. Refine"],
+  ["pack", "4. Cutout & Pack"],
   ["complete", "5. Ready"],
 ];
 
@@ -464,19 +466,272 @@ function renderQueue(q) {
   strip.innerHTML = `${label}${chips || '<span style="color:var(--muted)">No pending jobs waiting</span>'}`;
 }
 
+function formatDurationShort(seconds, keepDecimal = false) {
+  const s = Math.max(0, Number(seconds || 0));
+  if (s < 60) {
+    return keepDecimal ? `${s.toFixed(1)}s` : `${Math.max(1, Math.round(s))}s`;
+  }
+  const mins = Math.floor(s / 60);
+  const rem = Math.round(s % 60);
+  if (rem === 60) return `${mins + 1}m 0s`;
+  return `${mins}m ${rem < 10 ? "0" : ""}${rem}s`;
+}
+
+function computeJobProgressAndEta(job, comfy) {
+  const j = job || {};
+  const c = comfy || state.comfy || {};
+  const tracker = state._jobProgress || (state._jobProgress = {});
+  const stage = String(j.stage || "idle").toLowerCase();
+  const isAnim = j.kind === "animations";
+  const running = Boolean(j.running);
+  const nowMs = Date.now();
+  const liveElapsed = running && tracker.syncAtMs
+    ? Math.max(Number(j.elapsed_s || 0), (tracker.baseElapsedS || 0) + (nowMs - tracker.syncAtMs) / 1000)
+    : Number(j.elapsed_s || 0);
+
+  if (!running) {
+    if (stage === "complete") {
+      return {
+        pct: 100,
+        elapsedS: liveElapsed,
+        etaText: `Done in ${formatDurationShort(liveElapsed, true)}`,
+        stepText: `${j.items_done || j.items_total || 1}/${j.items_total || 1} ready`,
+        tone: "done",
+        shortTopbar: `Done (${formatDurationShort(liveElapsed, true)})`,
+      };
+    }
+    if (stage === "failed") {
+      return {
+        pct: Math.max(10, tracker.maxPct || 0),
+        elapsedS: liveElapsed,
+        etaText: `Failed (${formatDurationShort(liveElapsed, true)})`,
+        stepText: j.error ? String(j.error).slice(0, 48) : "Check Activity logs",
+        tone: "err",
+        shortTopbar: "Failed",
+      };
+    }
+    if (stage === "cancelled") {
+      return { pct: 0, elapsedS: liveElapsed, etaText: "Stopped", stepText: "Cancelled", tone: "idle", shortTopbar: "Idle" };
+    }
+    return { pct: 0, elapsedS: 0, etaText: "Ready", stepText: "Idle", tone: "idle", shortTopbar: "Idle" };
+  }
+
+  const itemsTotal = Math.max(1, Number(j.items_total || 1));
+  const itemsDone = Math.max(0, Math.min(itemsTotal, Number(j.items_done || 0)));
+  const stageElapsedS = tracker.stageStartedMs ? Math.max(0, (nowMs - tracker.stageStartedMs) / 1000) : 0;
+  const hasSteps = Number(c.step_max || 0) > 0;
+  const stepVal = Number(c.step_value || 0);
+  const stepMax = Number(c.step_max || 0);
+  const stepItS = Number(c.step_it_s || 0);
+  const stepFrac = hasSteps ? Math.max(0, Math.min(1, stepVal / stepMax)) : 0;
+
+  let itemFrac = 0.05;
+  let stageRemS = 0;
+  let postStageS = 0;
+  const baseItemTotalS = isAnim ? 66 : 24;
+
+  if (isAnim) {
+    if (stage === "encode") {
+      itemFrac = 0.06 + 0.12 * (1 - Math.exp(-stageElapsedS / 6));
+      stageRemS = Math.max(1.5, 7 - stageElapsedS);
+      postStageS = 54;
+    } else if (stage === "wan_high") {
+      itemFrac = hasSteps ? (0.18 + 0.62 * stepFrac) : (0.18 + 0.56 * (1 - Math.exp(-stageElapsedS / 26)));
+      stageRemS = (hasSteps && stepItS > 0 && stepVal > 0)
+        ? Math.max(0, (stepMax - stepVal) / stepItS)
+        : Math.max(3, 42 - stageElapsedS);
+      postStageS = 10;
+    } else if (stage === "wan_low") {
+      itemFrac = hasSteps ? (0.64 + 0.20 * stepFrac) : (0.64 + 0.18 * (1 - Math.exp(-stageElapsedS / 12)));
+      stageRemS = (hasSteps && stepItS > 0 && stepVal > 0)
+        ? Math.max(0, (stepMax - stepVal) / stepItS)
+        : Math.max(2, 14 - stageElapsedS);
+      postStageS = 10;
+    } else if (stage === "pack" || stage === "cutout") {
+      itemFrac = 0.85 + 0.12 * (1 - Math.exp(-stageElapsedS / 6));
+      stageRemS = Math.max(1.5, 9 - stageElapsedS);
+      postStageS = 0;
+    } else {
+      itemFrac = 0.04 + 0.04 * (1 - Math.exp(-stageElapsedS / 5));
+      stageRemS = Math.max(3, baseItemTotalS - liveElapsed);
+      postStageS = 0;
+    }
+  } else {
+    if (stage === "encode") {
+      itemFrac = 0.07 + 0.13 * (1 - Math.exp(-stageElapsedS / 4));
+      stageRemS = Math.max(1, 4 - stageElapsedS);
+      postStageS = 19;
+    } else if (stage === "sample") {
+      itemFrac = hasSteps ? (0.20 + 0.62 * stepFrac) : (0.20 + 0.56 * (1 - Math.exp(-stageElapsedS / 12)));
+      stageRemS = (hasSteps && stepItS > 0 && stepVal > 0)
+        ? Math.max(0, (stepMax - stepVal) / stepItS)
+        : Math.max(2, 16 - stageElapsedS);
+      postStageS = 4;
+    } else if (stage === "cutout" || stage === "pack") {
+      itemFrac = 0.83 + 0.13 * (1 - Math.exp(-stageElapsedS / 3.5));
+      stageRemS = Math.max(1, 4 - stageElapsedS);
+      postStageS = 0;
+    } else if (stage === "reroll") {
+      itemFrac = 0.88 + 0.09 * (1 - Math.exp(-stageElapsedS / 5));
+      stageRemS = Math.max(2, 8 - stageElapsedS);
+      postStageS = 0;
+    } else {
+      itemFrac = 0.04 + 0.04 * (1 - Math.exp(-stageElapsedS / 4));
+      stageRemS = Math.max(2, baseItemTotalS - liveElapsed);
+      postStageS = 0;
+    }
+  }
+
+  const rawPct = ((itemsDone + (itemsDone < itemsTotal ? itemFrac : 0)) / itemsTotal) * 100;
+  const pct = Math.max(tracker.maxPct || 3, Math.min(98, Math.round(rawPct)));
+  tracker.maxPct = pct;
+
+  const remainingFutureItems = Math.max(0, itemsTotal - itemsDone - 1);
+  let etaSec = stageRemS + postStageS;
+  if (itemsDone >= 1 && liveElapsed > 2) {
+    const measuredPerItem = liveElapsed / itemsDone;
+    const itemCurRem = Math.max(1, (1 - itemFrac) * measuredPerItem);
+    etaSec = (hasSteps && stepItS > 0 && stepVal > 0 ? stageRemS + postStageS : itemCurRem) + remainingFutureItems * measuredPerItem;
+  } else {
+    etaSec += remainingFutureItems * baseItemTotalS;
+  }
+
+  const etaLabel = pct >= 96 && etaSec <= 2.5 ? "Finalizing..." : `~${formatDurationShort(etaSec)} left`;
+
+  const stageStepLabels = {
+    starting: "Initializing GPU worker...",
+    queued: "Queued for GPU...",
+    encode: "Encoding prompt & references...",
+    sample: "Running GPU diffusion...",
+    wan_high: "Generating video motion...",
+    wan_low: "Refining motion pass...",
+    cutout: "BiRefNet GPU cutout...",
+    pack: "BiRefNet cutout & sheet pack...",
+    reroll: "Auto-QA check & reroll...",
+  };
+  const stepLabel = hasSteps
+    ? `Step ${stepVal}/${stepMax}${stepItS ? ` · ${stepItS} it/s` : ""}`
+    : (stageStepLabels[stage] || "Working on GPU...");
+
+  return {
+    pct,
+    elapsedS: liveElapsed,
+    etaText: etaLabel,
+    stepText: stepLabel,
+    tone: "active",
+    shortTopbar: `${pct}% · ${etaLabel}`,
+  };
+}
+
+function syncJobProgressTicker(running) {
+  const tracker = state._jobProgress || (state._jobProgress = {});
+  if (running && !tracker.ticker) {
+    tracker.ticker = setInterval(() => {
+      if (!state.job || !state.job.running) {
+        syncJobProgressTicker(false);
+        return;
+      }
+      renderStages(state.job);
+      if (typeof updateActivityDrawerState === "function") updateActivityDrawerState();
+    }, 1000);
+  } else if (!running && tracker.ticker) {
+    clearInterval(tracker.ticker);
+    tracker.ticker = null;
+  }
+}
+
 function renderStages(job) {
-  const list = job.kind === "animations" ? ANIM_STAGES : STILLS_STAGES;
+  const j = job || { running: false, stage: "idle", kind: "stills" };
+  const tracker = state._jobProgress || (state._jobProgress = {});
+  const curJobId = j.job_id || null;
+  const curStage = String(j.stage || "idle").toLowerCase();
+  const wasRunning = Boolean(tracker.lastRunning);
+
+  if (curJobId !== tracker.jobId) {
+    tracker.jobId = curJobId;
+    tracker.maxPct = 0;
+    tracker.lastStage = "";
+    tracker.stageStartedMs = Date.now();
+  }
+  if (curStage !== tracker.lastStage) {
+    tracker.lastStage = curStage;
+    tracker.stageStartedMs = Date.now();
+  }
+  if (j.running) {
+    tracker.syncAtMs = Date.now();
+    tracker.baseElapsedS = Number(j.elapsed_s || 0);
+  }
+
+  // Fire crisp completion / failure notification toast once per finished job
+  if (wasRunning && !j.running && curJobId && tracker.lastNotifiedJobId !== curJobId) {
+    tracker.lastNotifiedJobId = curJobId;
+    if (curStage === "complete") {
+      tracker.lastCompletedJobId = curJobId;
+      tracker.lastCompletedKind = j.kind || "stills";
+      const countTxt = `${j.items_done || j.items_total || 1}/${j.items_total || 1}`;
+      showToast(`Generation complete in ${formatDurationShort(j.elapsed_s || 0, true)} (${countTxt} ready)`, "ok");
+    } else if (curStage === "failed") {
+      showToast(`Job failed after ${formatDurationShort(j.elapsed_s || 0, true)} — open Activity logs`, "err");
+    }
+  }
+  tracker.lastRunning = Boolean(j.running);
+  syncJobProgressTicker(Boolean(j.running));
+
+  const list = j.kind === "animations" ? ANIM_STAGES : STILLS_STAGES;
   const order = list.map(s => s[0]);
-  const curIdx = order.indexOf(job.stage);
-  document.getElementById("stagesRow").innerHTML = list.map(([key, label], idx) => {
-    let cls = "stage-step";
-    if (job.stage === "complete" || (curIdx > idx)) cls += " done";
-    else if (curIdx === idx && job.running) cls += " active";
-    return `<div class="${cls}"><span>${label}</span><span>${curIdx === idx && job.running ? "●" : (cls.includes("done") ? "✓" : "")}</span></div>`;
-  }).join("");
-  document.getElementById("jobBadge").textContent = String(job.stage || "idle").toUpperCase();
-  document.getElementById("elapsedText").textContent = `Items ${job.items_done || 0}/${job.items_total || 0} · ${(job.elapsed_s || 0).toFixed(1)}s` + (job.reroll_count ? ` · ${job.reroll_count} rerolled` : "");
-  if (job.stage_detail) document.getElementById("detailText").textContent = job.stage_detail;
+  const curIdx = order.indexOf(j.stage);
+  const stagesEl = document.getElementById("stagesRow");
+  if (stagesEl) {
+    stagesEl.innerHTML = list.map(([key, label], idx) => {
+      let cls = "stage-step";
+      if (j.stage === "complete" || (curIdx > idx)) cls += " done";
+      else if (curIdx === idx && j.running) cls += " active";
+      return `<div class="${cls}"><span>${label}</span><span>${curIdx === idx && j.running ? "●" : (cls.includes("done") ? "✓" : "")}</span></div>`;
+    }).join("");
+  }
+
+  const prog = computeJobProgressAndEta(j, state.comfy);
+  state._lastProgressSummary = prog;
+
+  const badgeEl = document.getElementById("jobBadge");
+  if (badgeEl) badgeEl.textContent = String(j.stage || "idle").toUpperCase();
+
+  const elapsedEl = document.getElementById("elapsedText");
+  if (elapsedEl) {
+    elapsedEl.textContent = `Items ${j.items_done || 0}/${j.items_total || 0} · Elapsed ${formatDurationShort(prog.elapsedS, !j.running)}` + (j.reroll_count ? ` · ${j.reroll_count} rerolled` : "");
+  }
+
+  const etaEl = document.getElementById("etaText");
+  if (etaEl) {
+    etaEl.textContent = prog.etaText;
+    etaEl.className = "eta-readout" + (prog.tone === "done" ? " is-done" : (prog.tone === "err" ? " is-err" : ""));
+  }
+
+  const fillEl = document.getElementById("stepFill");
+  if (fillEl) {
+    fillEl.style.width = `${prog.pct}%`;
+    fillEl.className = "meter-fill" + (prog.tone === "active" ? " is-active" : (prog.tone === "done" ? " is-done" : (prog.tone === "err" ? " is-err" : "")));
+  }
+
+  const stepEl = document.getElementById("stepText");
+  if (stepEl) stepEl.textContent = prog.stepText;
+
+  const pctEl = document.getElementById("overallPctText");
+  if (pctEl) pctEl.textContent = `${prog.pct}%`;
+
+  const detailEl = document.getElementById("detailText");
+  if (detailEl && j.stage_detail) detailEl.textContent = j.stage_detail;
+
+  const doneBar = document.getElementById("jobCompleteActions");
+  const doneSum = document.getElementById("jobCompleteSummary");
+  if (doneBar && doneSum) {
+    if (!j.running && curStage === "complete" && curJobId) {
+      doneSum.textContent = `Finished in ${formatDurationShort(prog.elapsedS, true)} (${j.items_done || j.items_total || 1} ready)`;
+      doneBar.style.display = "flex";
+    } else {
+      doneBar.style.display = "none";
+    }
+  }
 }
 
 function renderTelemetry(t) {
@@ -497,14 +752,13 @@ function renderTelemetry(t) {
 
 function renderComfy(c) {
   if (!c) return;
+  state.comfy = c;
   document.getElementById("dotWs").className = "dot" + (c.ws_connected ? " ok" : "");
   document.getElementById("txtWs").textContent = c.ws_connected ? `Node: ${c.active_node_label || "Idle"}` : "WS Reconnecting";
   state.comfyQueueRemaining = c.queue_remaining || 0;
   updateQueueBadge();
-  const pct = c.step_max > 0 ? Math.min(100, Math.round((c.step_value / c.step_max) * 100)) : 0;
-  document.getElementById("stepFill").style.width = pct + "%";
-  const speed = c.step_it_s ? ` · ${c.step_it_s} it/s` : "";
-  document.getElementById("stepText").textContent = c.step_max > 0 ? `Step ${c.step_value}/${c.step_max}${speed}` : "Idle";
+  renderStages(state.job);
+  if (typeof updateActivityDrawerState === "function") updateActivityDrawerState();
 }
 
 function _isActivityLogVisible() {

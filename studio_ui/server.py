@@ -1929,7 +1929,7 @@ class StudioState:
         elif "[Batch:stills b=" in line or "[Batch:fusions " in line and "cut]" not in line:
             self.job["stage"] = "sample"
             self.job["stage_detail"] = line
-        elif "[Batch:WanHigh" in line:
+        elif "[Batch:WanHigh" in line or "[VideoAdapter]" in line or "[MiniMaxH3]" in line or "[VideoBackend]" in line:
             self.job["stage"] = "wan_high"
             self.job["stage_detail"] = line
         elif "[Batch:WanLow" in line:
@@ -1938,11 +1938,13 @@ class StudioState:
         elif "[BiRefNet]" in line or "[Batch:stills cut]" in line or "[Batch:fusions cut]" in line:
             if self.job.get("kind") in ("stills", "fusions") and self.job["stage"] != "reroll":
                 self.job["stage"] = "cutout"
+            elif self.job.get("kind") == "animations":
+                self.job["stage"] = "pack"
             self.job["stage_detail"] = line
             if "[Batch:stills cut]" in line or "[Batch:fusions cut]" in line:
                 self.job["items_done"] = min(self.job["items_total"], int(self.job["items_done"]) + 1)
                 refresh = True
-        elif "[Batch:Pack" in line or "[Packer]" in line:
+        elif "[Batch:Pack" in line or "[Packer]" in line or "[AudioSync]" in line or "[WSOLA]" in line:
             self.job["stage"] = "pack"
             self.job["stage_detail"] = line
             if "[Batch:Pack" in line:

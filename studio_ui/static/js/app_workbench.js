@@ -2607,9 +2607,10 @@ function updateActivityDrawerState(forceOpen) {
   }
 
   if (toggleText) {
+    const prog = state._lastProgressSummary || null;
     toggleText.textContent = isBusy
-      ? `Activity: ${stepTxt && stepTxt !== "Idle" ? stepTxt : badgeTxt}`
-      : "Activity: Idle";
+      ? `Activity: ${prog && prog.shortTopbar ? prog.shortTopbar : (stepTxt && stepTxt !== "Idle" ? stepTxt : badgeTxt)}`
+      : (prog && prog.tone === "done" ? `Activity: ${prog.shortTopbar}` : "Activity: Idle");
   }
   toggleBtn.classList.toggle("is-busy", isBusy);
   if (toggleDot) toggleDot.className = `dot ${isBusy ? "" : "ok"}`;
@@ -3281,6 +3282,20 @@ if (_actToggle) {
 const _actClose = document.getElementById("activityDrawerCloseBtn");
 if (_actClose) {
   _actClose.addEventListener("click", () => updateActivityDrawerState(false));
+}
+const _jobViewBtn = document.getElementById("jobViewResultBtn");
+if (_jobViewBtn) {
+  _jobViewBtn.addEventListener("click", async () => {
+    const jid = (state._jobProgress && state._jobProgress.lastCompletedJobId) || (state.job && state.job.job_id) || "";
+    if (jid) {
+      state.selectedJobId = jid;
+      const sel = document.getElementById("jobSelect");
+      if (sel && [...sel.options].some(o => o.value === jid)) sel.value = jid;
+    }
+    if (typeof setActiveView === "function") setActiveView("library");
+    if (typeof refreshActiveAssets === "function") await refreshActiveAssets();
+    updateActivityDrawerState(false);
+  });
 }
 const _badgeObsTarget = document.getElementById("jobBadge");
 if (_badgeObsTarget && typeof MutationObserver === "function") {

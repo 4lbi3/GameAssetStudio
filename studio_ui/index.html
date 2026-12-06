@@ -2213,13 +2213,21 @@
               </div>
             </div>
 
-            <div class="stages-list adv-only" id="stagesRow"></div>
+            <div class="stages-list" id="stagesRow"></div>
 
-            <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);margin:6px 0 4px">
+            <div class="job-progress-meta">
               <span id="elapsedText">Items 0/0 · 0.0s</span>
-              <span id="stepText">Idle</span>
+              <span class="eta-readout" id="etaText">Ready</span>
             </div>
             <div class="meter"><div class="meter-fill" id="stepFill"></div></div>
+            <div class="job-step-subrow">
+              <span id="stepText">Idle</span>
+              <span id="overallPctText">0%</span>
+            </div>
+            <div class="job-complete-actions" id="jobCompleteActions" style="display:none">
+              <span id="jobCompleteSummary">Ready</span>
+              <button type="button" class="btn btn-teal btn-sm" id="jobViewResultBtn">View Result →</button>
+            </div>
 
             <div class="adv-only" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">
               <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);margin-bottom:4px">

@@ -131,7 +131,7 @@
   /* Toast & Banners */
   .toast-bar {
     position: fixed;
-    bottom: 18px;
+    top: 66px;
     right: 18px;
     z-index: 90;
     display: flex;
@@ -326,7 +326,59 @@
     border-radius: 999px;
     overflow: hidden;
   }
-  .meter-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--teal)); width: 0%; transition: width 0.25s; }
+  .meter-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--teal)); width: 0%; transition: width 0.3s ease; }
+  .meter-fill.is-active {
+    background: linear-gradient(90deg, var(--accent), var(--teal), var(--accent));
+    background-size: 200% 100%;
+    animation: meter-shimmer 1.8s linear infinite;
+  }
+  .meter-fill.is-done { background: linear-gradient(90deg, #10b981, #34d399); }
+  .meter-fill.is-err { background: #ef4444; }
+  @keyframes meter-shimmer {
+    0% { background-position: 0% 50%; }
+    100% { background-position: 200% 50%; }
+  }
+  .job-progress-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--muted);
+    margin: 8px 0 5px;
+  }
+  .eta-readout {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--accent);
+    white-space: nowrap;
+  }
+  .eta-readout.is-done { color: #34d399; }
+  .eta-readout.is-err { color: #f87171; }
+  .job-step-subrow {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--dim);
+    margin-top: 4px;
+    font-family: var(--font-mono);
+  }
+  .job-complete-actions {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-top: 9px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(52, 211, 153, 0.4);
+    font-size: 12px;
+    color: #a7f3d0;
+  }
 
   .log-box {
     background: #0a0d12;
