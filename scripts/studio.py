@@ -43,7 +43,7 @@ STUDIO_ROOT = Path(__file__).resolve().parent.parent
 if str(STUDIO_ROOT) not in sys.path:
     sys.path.insert(0, str(STUDIO_ROOT))
 
-from studio_runtime import gpu_caps  # noqa: E402
+from studio_runtime import gpu_caps, video_workflow_adapters  # noqa: E402
 
 DEFAULT_URL = os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188")
 CONTAINER_NAME = "game-asset-studio"
@@ -2908,60 +2908,11 @@ def cmd_animate(args: argparse.Namespace) -> int:
                 end_uploaded = upload_image(base_url, end_stage, end_stage.name)
 
     seed = random.randint(1, 2**31 - 1) if args.seed < 0 else args.seed
-    prefix = f"{args.name}_wan22_{anim_mode}_s{seed}"
-    vram_before = query_gpu_mem_used_mb()
-    if _has_studio_batch_nodes(base_url):
-        out_files, gen_s = run_wan22_two_phase_clip(
-            base_url,
-            start_uploaded,
-            end_uploaded,
-            args.prompt,
-            args.negative,
-            seed,
-            args.width,
-            args.height,
-            args.frames,
-            steps,
-            cfg,
-            shift,
-            no_lightning,
-            prefix,
-            easycache=float(args.easycache),
-            clip_device=clip_device,
-        )
-        vram_after = query_gpu_mem_used_mb()
-        if not out_files:
-            raise RuntimeError(f"No video frames returned for two-phase Wan clip {prefix}")
-    else:
-        graph = build_wan22_video_prompt(
-            start_uploaded,
-            end_uploaded,
-            args.prompt,
-            args.negative,
-            seed,
-            args.width,
-            args.height,
-            args.frames,
-            steps,
-            cfg,
-            shift,
-            no_lightning,
-            prefix,
-            easycache=float(args.easycache),
-            clip_device=clip_device,
-        )
-
-        t0 = time.perf_counter()
-        resp = http_json(f"{base_url}/prompt", data={"prompt": graph, "client_id": uuid.uuid4().hex}, timeout=300)
-        entry = wait_for_prompt(base_url, resp["prompt_id"], timeout_s=1800)
-        gen_s = time.perf_counter() - t0
-        vram_after = query_gpu_mem_used_mb()
-
-        out_files = []
-        for node_out in entry.get("outputs", {}).values():
-            out_files.extend(node_out.get("images", []))
-        if not out_files:
-            raise RuntimeError(f"No video frames returned for prompt {resp['prompt_id']}")
+    vid_backend = video_workflow_adapters.normalize_video_backend(getattr(args, "video_backend", "wan2.2"))
+    wf_arg = str(getattr(args, "video_workflow", "") or "").strip()
+    sync_audio = bool(getattr(args, "sync_audio", True))
+    if wf_arg and vid_backend == "wan2.2":
+        vid_backend = "custom_workflow"
 
     token = uuid.uuid4().hex[:10]
     stage_root = STUDIO_ROOT / "output" / "_anim_stage" / token
@@ -2970,9 +2921,116 @@ def cmd_animate(args: argparse.Namespace) -> int:
     raw_dir.mkdir(parents=True, exist_ok=True)
     packed_dir.mkdir(parents=True, exist_ok=True)
 
+    prefix = f"{args.name}_{vid_backend.replace('.', '')}_{anim_mode}_s{seed}"
+    vram_before = query_gpu_mem_used_mb()
+    out_files: list[dict] = []
+    synced_audio_stage: Path | None = None
+    synced_audio_meta: dict | None = None
+    adapter_meta: dict | None = None
+
     try:
-        for idx, finfo in enumerate(out_files):
-            download_output_image(base_url, finfo, raw_dir / f"f_{idx:04d}.png")
+        if vid_backend != "wan2.2":
+            inline_wf = None
+            wf_id = wf_arg
+            if wf_arg and Path(wf_arg).is_file():
+                inline_wf = json.loads(Path(wf_arg).read_text(encoding="utf-8"))
+                wf_id = ""
+            inferred_out_root = args.out.parent.parent if args.out.parent.name == "jobs" else (STUDIO_ROOT / "output")
+            graph, adapter_meta = video_workflow_adapters.build_pluggable_video_prompt(
+                vid_backend,
+                base_url=base_url,
+                start_uploaded=start_uploaded,
+                end_uploaded=end_uploaded,
+                prompt_text=args.prompt,
+                negative_text=args.negative,
+                seed=seed,
+                width=args.width,
+                height=args.height,
+                frames=args.frames,
+                target_frames=args.target_frames,
+                fps=float(args.fps),
+                steps=steps,
+                cfg=cfg,
+                output_prefix=prefix,
+                sync_audio=sync_audio,
+                workflow_id=wf_id,
+                custom_workflow=inline_wf,
+                output_root=inferred_out_root,
+            )
+            t0 = time.perf_counter()
+            resp = http_json(f"{base_url}/prompt", data={"prompt": graph, "client_id": uuid.uuid4().hex}, timeout=300)
+            entry = wait_for_prompt(base_url, resp["prompt_id"], timeout_s=1800)
+            gen_s = time.perf_counter() - t0
+            vram_after = query_gpu_mem_used_mb()
+            cand_wav = stage_root / "synced_audio.wav"
+            collected = video_workflow_adapters.collect_comfy_video_and_audio_outputs(
+                base_url,
+                entry,
+                raw_dir,
+                sync_audio=sync_audio,
+                audio_stage_path=cand_wav,
+            )
+            frames_generated_count = int(collected["frames_count"])
+            if collected.get("audio") and cand_wav.is_file():
+                synced_audio_stage = cand_wav
+                synced_audio_meta = collected["audio"]
+        elif _has_studio_batch_nodes(base_url):
+            out_files, gen_s = run_wan22_two_phase_clip(
+                base_url,
+                start_uploaded,
+                end_uploaded,
+                args.prompt,
+                args.negative,
+                seed,
+                args.width,
+                args.height,
+                args.frames,
+                steps,
+                cfg,
+                shift,
+                no_lightning,
+                prefix,
+                easycache=float(args.easycache),
+                clip_device=clip_device,
+            )
+            vram_after = query_gpu_mem_used_mb()
+            if not out_files:
+                raise RuntimeError(f"No video frames returned for two-phase Wan clip {prefix}")
+            for idx, finfo in enumerate(out_files):
+                download_output_image(base_url, finfo, raw_dir / f"f_{idx:04d}.png")
+            frames_generated_count = len(out_files)
+        else:
+            graph = build_wan22_video_prompt(
+                start_uploaded,
+                end_uploaded,
+                args.prompt,
+                args.negative,
+                seed,
+                args.width,
+                args.height,
+                args.frames,
+                steps,
+                cfg,
+                shift,
+                no_lightning,
+                prefix,
+                easycache=float(args.easycache),
+                clip_device=clip_device,
+            )
+
+            t0 = time.perf_counter()
+            resp = http_json(f"{base_url}/prompt", data={"prompt": graph, "client_id": uuid.uuid4().hex}, timeout=300)
+            entry = wait_for_prompt(base_url, resp["prompt_id"], timeout_s=1800)
+            gen_s = time.perf_counter() - t0
+            vram_after = query_gpu_mem_used_mb()
+
+            for node_out in entry.get("outputs", {}).values():
+                out_files.extend(node_out.get("images", []))
+            if not out_files:
+                raise RuntimeError(f"No video frames returned for prompt {resp['prompt_id']}")
+            for idx, finfo in enumerate(out_files):
+                download_output_image(base_url, finfo, raw_dir / f"f_{idx:04d}.png")
+            frames_generated_count = len(out_files)
 
         tp0 = time.perf_counter()
         host_model = STUDIO_ROOT / "models" / "birefnet" / "BiRefNet-general-epoch_244.onnx"
@@ -3018,6 +3076,24 @@ def cmd_animate(args: argparse.Namespace) -> int:
             shutil.copy2(src_f, dst_f)
             exported[suffix.lstrip("_")] = str(dst_f)
 
+        synced_summary: dict | None = None
+        if synced_audio_stage is not None and synced_audio_meta is not None:
+            inferred_out_root = args.out.parent.parent if args.out.parent.name == "jobs" else (STUDIO_ROOT / "output")
+            synced_summary = video_workflow_adapters.attach_synced_audio_to_animation(
+                src_wav_path=synced_audio_stage,
+                audio_meta=synced_audio_meta,
+                job_out_dir=args.out,
+                anim_name=args.name,
+                prompt_text=args.prompt,
+                fps=float(args.fps),
+                loop=loop,
+                frame_count=args.target_frames,
+                backend_name=vid_backend,
+                output_root=inferred_out_root,
+            )
+            exported["synced_audio"] = synced_summary["synced_audio_file"]
+            exported["timeline"] = synced_summary["timeline_path"]
+
         if args.keep_raw_frames:
             raw_out = args.out / f"{args.name}_raw_frames"
             if raw_out.exists():
@@ -3026,11 +3102,13 @@ def cmd_animate(args: argparse.Namespace) -> int:
     finally:
         shutil.rmtree(stage_root, ignore_errors=True)
 
+    engine_name = f"wan2.2_14b_{anim_mode}" if vid_backend == "wan2.2" else f"{vid_backend}_{anim_mode}"
     meta = {
-        "engine": f"wan2.2_14b_{anim_mode}",
+        "engine": engine_name,
+        "video_backend": vid_backend,
         "anim_mode": anim_mode,
         "seed": seed,
-        "frames_generated": len(out_files),
+        "frames_generated": frames_generated_count,
         "target_frames": args.target_frames,
         "loop": loop,
         "pingpong": pingpong,
@@ -3050,11 +3128,13 @@ def cmd_animate(args: argparse.Namespace) -> int:
         "vram_after_mb": vram_after,
         "prompt": args.prompt,
         "negative": args.negative,
+        "adapter_meta": adapter_meta,
+        "synced_audio": synced_summary,
         "outputs": exported,
     }
     meta_path = args.out / f"{args.name}_anim_meta.json"
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    print(f"[Animate] {args.name} ({anim_mode}): {len(out_files)} raw -> {args.target_frames} packed | gen={gen_s:.2f}s pack={pack_s:.2f}s | GPU mem: {vram_after} MiB")
+    print(f"[Animate] {args.name} ({engine_name}): {frames_generated_count} raw -> {args.target_frames} packed | gen={gen_s:.2f}s pack={pack_s:.2f}s | GPU mem: {vram_after} MiB")
     return 0
 
 
@@ -4779,14 +4859,15 @@ def _batch_run_animations(
     two_phase_cond: bool = True,
     can_batch_cond: bool = False,
     async_cutout: bool = False,
+    project_id: str = "",
 ) -> dict:
-    """Execute Wan 2.2 animations with optional Phase 0 UMT5 cache -> High -> Low -> CUDA Pack."""
+    """Execute Wan 2.2 or pluggable ComfyUI video workflows (MiniMax H3 / LTX / Custom) -> CUDA/Flood Pack."""
     if not items:
         return {"items": [], "phase_encode_s": 0.0, "phase_high_s": 0.0, "phase_low_s": 0.0, "pack_s": 0.0, "wall_s": 0.0}
 
     t_wall0 = time.perf_counter()
     host_model = _host_birefnet_model()
-    _, ps_mod = _load_runtime_modules() if (_host_has_onnxruntime() and host_model.is_file()) else (None, None)
+    _, ps_mod = _load_runtime_modules()
 
     jobs: list[dict] = []
     results: list[dict] = []
@@ -4916,6 +4997,20 @@ def _batch_run_animations(
                 str(merged.get("motionControl") or merged.get("motion_control") or "auto"),
             ),
             "facing": str(merged.get("facing") or "e").strip().lower(),
+            "video_backend": video_workflow_adapters.normalize_video_backend(
+                merged.get("videoBackend")
+                or merged.get("video_backend")
+                or ("custom_workflow" if (merged.get("customWorkflow") or merged.get("custom_workflow") or merged.get("videoWorkflowId") or merged.get("video_workflow_id")) else "wan2.2")
+            ),
+            "video_workflow_id": str(merged.get("videoWorkflowId") or merged.get("video_workflow_id") or "").strip(),
+            "custom_workflow": merged.get("customWorkflow") if isinstance(merged.get("customWorkflow"), dict) else (merged.get("custom_workflow") if isinstance(merged.get("custom_workflow"), dict) else None),
+            "workflow_bindings": merged.get("workflowBindings") if isinstance(merged.get("workflowBindings"), dict) else (merged.get("workflow_bindings") if isinstance(merged.get("workflow_bindings"), dict) else None),
+            "video_model_overrides": merged.get("videoModelOverrides") if isinstance(merged.get("videoModelOverrides"), dict) else (merged.get("video_model_overrides") if isinstance(merged.get("video_model_overrides"), dict) else None),
+            "sync_audio": (
+                bool(merged["syncAudio"])
+                if "syncAudio" in merged
+                else (bool(merged["sync_audio"]) if "sync_audio" in merged else True)
+            ),
         })
 
     if not jobs:
@@ -4944,11 +5039,16 @@ def _batch_run_animations(
     phase_high_s = 0.0
     phase_low_s = 0.0
     pack_total_s = 0.0
-    wan_ctrl_info = _discover_wan_control_model(base_url)
+    any_wan_runs = any(r.get("video_backend", "wan2.2") == "wan2.2" for r in wan_runs)
+    wan_ctrl_info = _discover_wan_control_model(base_url) if any_wan_runs else {}
     avail_ctrl_backend = wan_ctrl_info.get("backend")
+    pluggable_runs: list[tuple[int, dict]] = []
     controlled_runs: list[tuple[int, dict]] = []
     standard_runs: list[tuple[int, dict]] = []
     for idx, run in enumerate(wan_runs, start=1):
+        if run.get("video_backend", "wan2.2") != "wan2.2":
+            pluggable_runs.append((idx, run))
+            continue
         mc = str(run.get("motion_control") or "auto").lower()
         has_custom_pose = bool(run.get("custom_pose_keyframes"))
         act = run.get("motion_action") or ("custom_pose" if has_custom_pose else None)
@@ -5026,6 +5126,63 @@ def _batch_run_animations(
                     )
                 else:
                     run["end_uploaded"] = None
+
+        for idx, run in pluggable_runs:
+            vbackend = str(run["video_backend"])
+            prefix = f"{run['name']}_{vbackend.replace('.', '')}_{run['anim_mode']}_s{run['seed']}"
+            inferred_out_root = run["out_dir"].parent.parent if run["out_dir"].parent.name == "jobs" else (STUDIO_ROOT / "output")
+            graph_plug, adapter_meta = video_workflow_adapters.build_pluggable_video_prompt(
+                vbackend,
+                base_url=base_url,
+                start_uploaded=run["start_uploaded"],
+                end_uploaded=run["end_uploaded"],
+                prompt_text=run["prompt"],
+                negative_text=run["negative"],
+                seed=run["seed"],
+                width=run["width"],
+                height=run["height"],
+                frames=run["frames"],
+                target_frames=run["target_frames"],
+                fps=float(run["fps"]),
+                steps=run["steps"],
+                cfg=run["cfg"],
+                output_prefix=prefix,
+                sync_audio=bool(run.get("sync_audio", True)),
+                workflow_id=str(run.get("video_workflow_id") or ""),
+                custom_workflow=run.get("custom_workflow"),
+                workflow_bindings=run.get("workflow_bindings"),
+                model_overrides=run.get("video_model_overrides"),
+                output_root=inferred_out_root,
+            )
+            tj0 = time.perf_counter()
+            resp = http_json(f"{base_url}/prompt", data={"prompt": graph_plug, "client_id": uuid.uuid4().hex}, timeout=300)
+            entry = wait_for_prompt(base_url, resp["prompt_id"], timeout_s=1800)
+            gen_s = time.perf_counter() - tj0
+            raw_dir = stage_root / f"run_{idx}" / "raw"
+            cand_wav = stage_root / f"run_{idx}" / "synced_audio.wav"
+            collected = video_workflow_adapters.collect_comfy_video_and_audio_outputs(
+                base_url,
+                entry,
+                raw_dir,
+                sync_audio=bool(run.get("sync_audio", True)),
+                audio_stage_path=cand_wav,
+            )
+            run["raw_dir"] = raw_dir
+            run["raw_files"] = list(collected["raw_files"])
+            run["frames_generated"] = int(collected["frames_count"])
+            run["phase_high_s"] = round(gen_s, 2)
+            run["phase_low_s"] = 0.0
+            run["vram_after_mb"] = query_gpu_mem_used_mb()
+            run["adapter_meta"] = adapter_meta
+            if collected.get("audio") and cand_wav.is_file():
+                run["synced_audio_stage"] = cand_wav
+                run["synced_audio_meta"] = collected["audio"]
+            phase_high_s += gen_s
+            print(
+                f"[Batch:VideoAdapter {idx}/{len(wan_runs)}] {run['name']} | backend={vbackend} "
+                f"| frames={run['frames_generated']} | audio={'yes' if run.get('synced_audio_stage') else 'no'} "
+                f"| gen={gen_s:.2f}s | GPU mem: {run['vram_after_mb']} MiB"
+            )
 
         for idx, run in controlled_runs:
             prefix = f"{run['name']}_wan_ctrl_{run['motion_action']}_s{run['seed']}"
@@ -5220,6 +5377,34 @@ def _batch_run_animations(
                 job["phase_high_s"] = round(sum(float(s.get("phase_high_s", 0.0)) for s in segs), 2)
                 job["phase_low_s"] = round(sum(float(s.get("phase_low_s", 0.0)) for s in segs), 2)
                 job["vram_after_mb"] = max(int(s.get("vram_after_mb", 0) or 0) for s in segs)
+                seg_wavs = [Path(s["synced_audio_stage"]) for s in segs if s.get("synced_audio_stage") and Path(s["synced_audio_stage"]).is_file()]
+                if len(seg_wavs) == 1:
+                    job["synced_audio_stage"] = seg_wavs[0]
+                    job["synced_audio_meta"] = next(s["synced_audio_meta"] for s in segs if s.get("synced_audio_meta"))
+                elif len(seg_wavs) > 1:
+                    from studio_runtime import audio_post as _ap  # noqa: PLC0415
+
+                    chunks = []
+                    sr_merged = 44100
+                    for sw in seg_wavs:
+                        arr_c, sr_c = _ap.read_wav(sw)
+                        sr_merged = sr_c
+                        chunks.append(_ap.ensure_2d_audio(arr_c))
+                    max_ch = max(c.shape[1] for c in chunks)
+                    norm_chunks = [np.repeat(c, max_ch, axis=1) if c.shape[1] == 1 and max_ch > 1 else c[:, :max_ch] for c in chunks]
+                    cat_arr = np.concatenate(norm_chunks, axis=0)
+                    merged_wav = stage_root / f"job_{idx}" / "synced_audio.wav"
+                    _ap.write_wav(merged_wav, cat_arr, sample_rate=sr_merged)
+                    job["synced_audio_stage"] = merged_wav
+                    job["synced_audio_meta"] = {
+                        "wav_path": str(merged_wav),
+                        "sample_rate": sr_merged,
+                        "channels": max_ch,
+                        "samples": int(cat_arr.shape[0]),
+                        "duration_s": round(float(cat_arr.shape[0]) / float(max(1, sr_merged)), 3),
+                        "peak_dbfs": round(_ap.linear_to_db(float(np.max(np.abs(cat_arr)))), 2),
+                        "rms_dbfs": round(_ap.linear_to_db(float(np.sqrt(np.mean(np.square(cat_arr))))), 2),
+                    }
 
         needs_birefnet = any(j["cutout"] == "birefnet" for j in jobs)
         free_comfy_memory(base_url, unload_models=bool(needs_birefnet and _should_unload_for_birefnet(base_url)))
@@ -5272,16 +5457,45 @@ def _batch_run_animations(
                                     shutil.rmtree(raw_out)
                                 shutil.copytree(j["raw_dir"], raw_out)
 
-                        if async_copy_pool is not None:
+                        synced_summary: dict | None = None
+                        if async_copy_pool is not None and not job.get("synced_audio_stage"):
                             copy_futures.append(async_copy_pool.submit(_copy_anim_outputs))
                         else:
                             _copy_anim_outputs()
+                            if job.get("synced_audio_stage") and job.get("synced_audio_meta"):
+                                inferred_out_root = (
+                                    job["out_dir"].parent.parent
+                                    if job["out_dir"].parent.name == "jobs"
+                                    else (STUDIO_ROOT / "output")
+                                )
+                                synced_summary = video_workflow_adapters.attach_synced_audio_to_animation(
+                                    src_wav_path=Path(job["synced_audio_stage"]),
+                                    audio_meta=dict(job["synced_audio_meta"]),
+                                    job_out_dir=job["out_dir"],
+                                    anim_name=job["name"],
+                                    prompt_text=job["prompt"],
+                                    fps=float(job["fps"]),
+                                    loop=bool(job["loop"]),
+                                    frame_count=int(anim_info.get("frameCount") or job["target_frames"]),
+                                    backend_name=str(job.get("video_backend") or "custom_workflow"),
+                                    project_id=project_id,
+                                    output_root=inferred_out_root,
+                                )
+                                exported["synced_audio"] = synced_summary["synced_audio_file"]
+                                exported["timeline"] = synced_summary["timeline_path"]
 
                         gen_s = round(job["phase_high_s"] + job["phase_low_s"], 2)
+                        v_backend = str(job.get("video_backend") or "wan2.2")
+                        engine_label = (
+                            f"wan2.2_14b_{job['anim_mode']}"
+                            if v_backend == "wan2.2"
+                            else f"{v_backend}_{job['anim_mode']}"
+                        )
                         meta = {
-                            "engine": f"wan2.2_14b_{job['anim_mode']}",
+                            "engine": engine_label,
+                            "video_backend": v_backend,
                             "anim_mode": job["anim_mode"],
-                            "two_phase": bool(two_phase_wan and len(jobs) >= 1),
+                            "two_phase": bool(v_backend == "wan2.2" and two_phase_wan and len(jobs) >= 1),
                             "wan_quant": job["wan_quant"],
                             "sage_attention": job["sage_attention"],
                             "compile_backend": job["compile_backend"],
@@ -5309,6 +5523,8 @@ def _batch_run_animations(
                             "vram_after_mb": job["vram_after_mb"],
                             "meanPeakMotionDiff": anim_info.get("meanPeakMotionDiff"),
                             "pctMovedPixelsGt15": anim_info.get("pctMovedPixelsGt15"),
+                            "adapter_meta": job.get("adapter_meta"),
+                            "synced_audio": synced_summary,
                             "outputs": exported,
                         }
                         (job["out_dir"] / f"{job['name']}_anim_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
@@ -5572,6 +5788,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
         args.skip_existing, args.two_phase_wan,
         two_phase_cond=args.two_phase_cond, can_batch_cond=can_batch_cond,
         async_cutout=args.async_cutout,
+        project_id=str(manifest.get("projectId") or ""),
     )
 
     stills_res = stills_info["items"]
@@ -5700,6 +5917,22 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--pixel-art", type=int, default=0)
     a.add_argument("--pixel-colors", type=int, default=48)
     a.add_argument("--keep-raw-frames", action="store_true")
+    a.add_argument(
+        "--video-backend",
+        default="wan2.2",
+        help="Local video backend: wan2.2 (default), minimax_h3 (video + synced audio), ltx_video, or custom_workflow",
+    )
+    a.add_argument(
+        "--video-workflow",
+        default="",
+        help="Optional saved workflow template ID or path to a ComfyUI Export (API) JSON file",
+    )
+    a.add_argument(
+        "--sync-audio",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Automatically attach synchronized audio generated by MiniMax H3 / custom workflows onto the animation timeline",
+    )
     a.add_argument("--out", type=Path, default=STUDIO_ROOT / "output")
     a.add_argument("--name", default="anim")
     a.add_argument("--url", default=DEFAULT_URL)

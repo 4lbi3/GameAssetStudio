@@ -1137,6 +1137,10 @@ function openLightboxByKey(key) {
   const links = [];
   if (asset.sheet_url) links.push(`<a class="btn btn-sm" href="${esc(asset.sheet_url)}" target="_blank">Sheet PNG</a>`);
   if (asset.board_url) links.push(`<a class="btn btn-sm" href="${esc(asset.board_url)}" target="_blank">Frames Board</a>`);
+  if (asset.synced_audio_url) {
+    links.push(`<a class="btn btn-sm" href="${esc(asset.synced_audio_url)}" target="_blank">Synced Audio WAV</a>`);
+    links.push(`<audio controls preload="metadata" src="${esc(asset.synced_audio_url)}" style="height:28px;vertical-align:middle"></audio>`);
+  }
   document.getElementById("lbLinks").innerHTML = links.join("");
   const meta = [`Review: ${asset.review_state || "pending"}`];
   if (asset.qa_score != null) meta.push(`QA ${asset.qa_score}/100 (${asset.qa_grade})`);
@@ -1444,6 +1448,89 @@ document.getElementById("animSpriteSel").onchange = () => updateSourceThumb("ani
 document.getElementById("animEndSel").onchange = () => updateSourceThumb("animEndSel", "animEndPreview", "End");
 document.getElementById("animPresetSel").onchange = updateAnimEndKeyframeRow;
 
+let _cachedVideoWorkflows = null;
+async function refreshVideoWorkflowsUi(probe = false) {
+  const backendSel = document.getElementById("animVideoBackendSel");
+  const rowEl = document.getElementById("animWorkflowAudioRow");
+  const cwfControls = document.getElementById("animCustomWorkflowControls");
+  const wfSel = document.getElementById("animWorkflowIdSel");
+  const badgeEl = document.getElementById("animBackendReadyBadge");
+  if (!backendSel || !rowEl) return;
+  const vb = backendSel.value;
+  rowEl.style.display = vb === "wan2.2" ? "none" : "";
+  if (cwfControls) cwfControls.style.display = (vb === "custom_workflow" || vb === "minimax_h3") ? "" : "none";
+  if (probe || !_cachedVideoWorkflows) {
+    try {
+      const r = await fetch(`/api/video_workflows?probe=${probe ? "1" : "0"}`);
+      if (r.ok) _cachedVideoWorkflows = await r.json();
+    } catch (_) {}
+  }
+  if (_cachedVideoWorkflows && wfSel) {
+    const prev = wfSel.value;
+    const list = _cachedVideoWorkflows.custom_workflows || [];
+    const firstLabel = vb === "minimax_h3"
+      ? "Auto (Built-in MiniMax H3 FL2VA + Audio Graph)"
+      : "Select a saved or bundled API workflow...";
+    wfSel.innerHTML = `<option value="">${esc(firstLabel)}</option>` + list.map(w => {
+      const tag = w.bundled ? " [Bundled]" : " [Custom]";
+      const aud = w.binding_report && w.binding_report.outputs_synced_audio ? " · +Audio" : "";
+      return `<option value="${esc(w.id)}">${esc(w.name || w.id)}${tag}${aud}</option>`;
+    }).join("");
+    if (prev && list.some(w => w.id === prev)) wfSel.value = prev;
+  }
+  if (badgeEl && _cachedVideoWorkflows && _cachedVideoWorkflows.capabilities) {
+    const caps = _cachedVideoWorkflows.capabilities;
+    if (vb === "minimax_h3") {
+      badgeEl.textContent = caps.minimax_h3_ready
+        ? "ComfyUI H3 nodes/weights detected"
+        : "Use ComfyUI 0.45+ H3 weights or import an Export (API) JSON below";
+    } else if (vb === "ltx_video") {
+      badgeEl.textContent = caps.ltx_video_ready ? "LTX-Video detected" : "Requires LTX-Video checkpoint in ComfyUI";
+    } else {
+      badgeEl.textContent = "";
+    }
+  }
+}
+
+const _animVbSelEl = document.getElementById("animVideoBackendSel");
+if (_animVbSelEl) {
+  _animVbSelEl.onchange = () => refreshVideoWorkflowsUi(true);
+}
+const _animUploadWfBtn = document.getElementById("animUploadWorkflowBtn");
+const _animWfFileInp = document.getElementById("animWorkflowFileInput");
+if (_animUploadWfBtn && _animWfFileInp) {
+  _animUploadWfBtn.onclick = () => _animWfFileInp.click();
+  _animWfFileInp.onchange = async (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    ev.target.value = "";
+    if (!file) return;
+    try {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText);
+      const baseName = file.name.replace(/\.json$/i, "");
+      const r = await fetch("/api/video_workflows", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: baseName, name: baseName, workflow: parsed }),
+      });
+      if (!r.ok) { showToast(await r.text(), "err"); return; }
+      const saved = (await r.json()).workflow;
+      _cachedVideoWorkflows = null;
+      await refreshVideoWorkflowsUi(false);
+      const wfSel = document.getElementById("animWorkflowIdSel");
+      if (wfSel && saved && saved.id) wfSel.value = saved.id;
+      const hint = document.getElementById("animWorkflowBindHint");
+      if (hint && saved && saved.binding_report) {
+        const br = saved.binding_report;
+        hint.textContent = `Saved '${saved.id}' (${br.node_count} nodes · start=${br.start_image_node || "token"} · prompt=${br.prompt_node || "token"} · audio=${br.outputs_synced_audio ? "yes" : "no"})`;
+      }
+      showToast(`Imported workflow '${saved.id}'`, "ok");
+    } catch (err) {
+      showToast(`Invalid JSON file: ${err.message || err}`, "err");
+    }
+  };
+}
+
 document.getElementById("toggleSaveIdentityBtn").onclick = () => {
   const el = document.getElementById("saveIdentityDrawer");
   el.style.display = el.style.display === "none" ? "" : "none";
@@ -1617,6 +1704,14 @@ document.getElementById("startAnimBtn").onclick = async () => {
     seed: Number(document.getElementById("animSeed").value),
     projectId: proj ? proj.id : "",
   };
+  const vbEl = document.getElementById("animVideoBackendSel");
+  if (vbEl && vbEl.value && vbEl.value !== "wan2.2") {
+    payload.videoBackend = vbEl.value;
+    const syncAudEl = document.getElementById("animSyncAudioChk");
+    if (syncAudEl) payload.syncAudio = Boolean(syncAudEl.checked);
+    const wfSelEl = document.getElementById("animWorkflowIdSel");
+    if (wfSelEl && wfSelEl.value) payload.videoWorkflowId = wfSelEl.value;
+  }
   if (document.getElementById("animUseMannequinChk")?.checked && typeof window.getCustomPoseJoints === "function") {
     payload.customPoseJoints = window.getCustomPoseJoints();
   }

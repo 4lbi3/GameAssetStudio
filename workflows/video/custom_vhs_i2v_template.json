@@ -1,0 +1,84 @@
+{
+  "id": "custom_vhs_i2v_template",
+  "name": "Generic VHS VideoCombine I2V + Audio Template",
+  "description": "Example ComfyUI Export (API) graph ending in VHS_VideoCombine (MP4 + optional audio). Replace loader/sampler nodes with any local video model on your SSD (HunyuanVideo, Mochi, Kijai H3 GGUF, etc.).",
+  "bindings": {},
+  "prompt": {
+    "1": {
+      "class_type": "CheckpointLoaderSimple",
+      "inputs": {
+        "ckpt_name": "your_video_model.safetensors"
+      }
+    },
+    "2": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "{{START_IMAGE}}"
+      },
+      "_meta": {
+        "title": "start_image"
+      }
+    },
+    "3": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "{{PROMPT}}",
+        "clip": ["1", 1]
+      },
+      "_meta": {
+        "title": "positive_prompt"
+      }
+    },
+    "4": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "{{NEGATIVE_PROMPT}}",
+        "clip": ["1", 1]
+      },
+      "_meta": {
+        "title": "negative_prompt"
+      }
+    },
+    "5": {
+      "class_type": "EmptyLatentImage",
+      "inputs": {
+        "width": "{{WIDTH}}",
+        "height": "{{HEIGHT}}",
+        "batch_size": "{{FRAMES}}"
+      }
+    },
+    "6": {
+      "class_type": "KSampler",
+      "inputs": {
+        "seed": "{{SEED}}",
+        "steps": "{{STEPS}}",
+        "cfg": "{{CFG}}",
+        "sampler_name": "euler",
+        "scheduler": "normal",
+        "denoise": 1.0,
+        "model": ["1", 0],
+        "positive": ["3", 0],
+        "negative": ["4", 0],
+        "latent_image": ["5", 0]
+      }
+    },
+    "7": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": ["6", 0],
+        "vae": ["1", 2]
+      }
+    },
+    "8": {
+      "class_type": "VHS_VideoCombine",
+      "inputs": {
+        "images": ["7", 0],
+        "frame_rate": 24,
+        "loop_count": 0,
+        "filename_prefix": "{{OUTPUT_PREFIX}}",
+        "format": "video/h264-mp4",
+        "save_output": true
+      }
+    }
+  }
+}

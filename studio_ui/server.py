@@ -74,6 +74,7 @@ from studio_runtime import (  # noqa: E402
     version_history,
     vfx_kit,
     vfx_kit_exporters,
+    video_workflow_adapters,
     voice_identity,
     world_kit,
     world_kit_exporters,
@@ -1114,6 +1115,13 @@ def _scan_job_assets_sync(job_id: str) -> dict[str, Any]:
                 rec = {}
         sheet_v = f"?v={int(sheet_p.stat().st_mtime_ns)}" if sheet_p.is_file() else ""
         board_v = f"?v={int(board_p.stat().st_mtime_ns)}" if board_p.is_file() else ""
+        synced_wav_name = str(anim_json_data.get("syncedAudio") or f"{name}_synced_audio.wav")
+        synced_wav_p = job_dir / Path(synced_wav_name).name
+        synced_wav_url = (
+            f"/assets/{quote(job_id)}/{quote(synced_wav_p.name)}?v={int(synced_wav_p.stat().st_mtime_ns)}"
+            if synced_wav_p.is_file()
+            else None
+        )
         assets_map[f"anim:{name}"] = {
             "id": f"anim:{name}",
             "name": name,
@@ -1122,6 +1130,9 @@ def _scan_job_assets_sync(job_id: str) -> dict[str, Any]:
             "preview_url": f"/assets/{quote(job_id)}/{quote(gp.name)}?v={int(gp.stat().st_mtime_ns)}",
             "sheet_url": f"/assets/{quote(job_id)}/{quote(sheet_p.name)}{sheet_v}" if sheet_p.is_file() else None,
             "board_url": f"/assets/{quote(job_id)}/{quote(board_p.name)}{board_v}" if board_p.is_file() else None,
+            "synced_audio_url": synced_wav_url,
+            "synced_audio_kit_id": anim_json_data.get("syncedAudioKitId"),
+            "video_backend": rec.get("video_backend") or "wan2.2",
             "frames": int(anim_json_data.get("frameCount") or len(anim_json_data.get("frames") or []) or rec.get("frame_count") or 0) or None,
             "cols": int(anim_json_data.get("columns") or 0) or None,
             "rows": int(anim_json_data.get("rows") or 0) or None,
@@ -1733,6 +1744,7 @@ class StudioState:
                 DIRECTIONAL_KITS_ROOT,
             ),
             "animation_rigs": _cached_dir_list("animation_rigs", ANIMATION_RIGS_ROOT, "rig.json", animation_rig.list_rigs, ANIMATION_RIGS_ROOT),
+            "video_workflows": video_workflow_adapters.list_video_workflows(output_root=OUTPUT_ROOT, probe_comfy=False),
             "modular_characters": _cached_dir_list(
                 "modular_characters",
                 MODULAR_CHARS_ROOT,
@@ -3810,7 +3822,7 @@ async def _attach_to_project_and_broadcast(
 
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
-ALLOWED_JOB_ASSET_EXTS = {".png", ".gif", ".jpg", ".jpeg", ".webp", ".bmp", ".svg", ".mp4", ".webm"}
+ALLOWED_JOB_ASSET_EXTS = {".png", ".gif", ".jpg", ".jpeg", ".webp", ".bmp", ".svg", ".mp4", ".webm", ".wav", ".ogg"}
 
 
 def _is_allowed_local_origin(origin: str) -> bool:
@@ -5522,6 +5534,34 @@ def build_app(state: StudioState) -> web.Application:
                     if inj_n:
                         anim_item["negative"] = inj_n
 
+        merged_in_vid = {**(shared_defaults or {}), **body}
+        raw_vb = merged_in_vid.get("videoBackend") if "videoBackend" in merged_in_vid else merged_in_vid.get("video_backend")
+        raw_wf_id = str(merged_in_vid.get("videoWorkflowId") or merged_in_vid.get("video_workflow_id") or "").strip()
+        raw_cwf = merged_in_vid.get("customWorkflow") if "customWorkflow" in merged_in_vid else merged_in_vid.get("custom_workflow")
+        raw_wbind = merged_in_vid.get("workflowBindings") if "workflowBindings" in merged_in_vid else merged_in_vid.get("workflow_bindings")
+        raw_vov = merged_in_vid.get("videoModelOverrides") if "videoModelOverrides" in merged_in_vid else merged_in_vid.get("video_model_overrides")
+        sync_audio = (
+            bool(merged_in_vid["syncAudio"])
+            if "syncAudio" in merged_in_vid
+            else (bool(merged_in_vid["sync_audio"]) if "sync_audio" in merged_in_vid else True)
+        )
+        if isinstance(raw_cwf, str) and raw_cwf.strip():
+            try:
+                raw_cwf = json.loads(raw_cwf)
+            except json.JSONDecodeError as exc:
+                raise web.HTTPBadRequest(text=f"Invalid customWorkflow JSON: {exc}") from exc
+        try:
+            eff_vb_in = raw_vb or ("custom_workflow" if (raw_cwf is not None or raw_wf_id) else "wan2.2")
+            video_backend = video_workflow_adapters.normalize_video_backend(str(eff_vb_in))
+            if raw_wf_id:
+                raw_wf_id = video_workflow_adapters.validate_workflow_id(raw_wf_id)
+            if raw_cwf is not None:
+                raw_cwf = video_workflow_adapters.validate_comfy_api_graph(raw_cwf)
+            if video_backend == "custom_workflow" and not raw_wf_id and raw_cwf is None:
+                raise ValueError("custom_workflow requires videoWorkflowId or customWorkflow JSON.")
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+
         anim_defaults = {
             "width": anim_dim,
             "height": anim_dim,
@@ -5543,10 +5583,24 @@ def build_app(state: StudioState) -> web.Application:
             "wanQuant": wan_quant,
             "sageAttention": sage_attn,
             "compileBackend": compile_backend,
+            "videoBackend": video_backend,
+            "syncAudio": sync_audio,
         }
-        avail_mc = _available_wan_motion_controls()
+        anim_item["videoBackend"] = video_backend
+        anim_item["syncAudio"] = sync_audio
+        if raw_wf_id:
+            anim_defaults["videoWorkflowId"] = raw_wf_id
+            anim_item["videoWorkflowId"] = raw_wf_id
+        if isinstance(raw_cwf, dict):
+            anim_item["customWorkflow"] = raw_cwf
+        if isinstance(raw_wbind, dict):
+            anim_item["workflowBindings"] = raw_wbind
+        if isinstance(raw_vov, dict):
+            anim_item["videoModelOverrides"] = raw_vov
+
+        avail_mc = _available_wan_motion_controls() if video_backend == "wan2.2" else {}
         mc_req = str(anim_item.get("motionControl") or "auto").strip().lower()
-        if mc_req in ("fun_control", "vace") and not avail_mc.get(mc_req):
+        if video_backend == "wan2.2" and mc_req in ("fun_control", "vace") and not avail_mc.get(mc_req):
             raise web.HTTPBadRequest(
                 text=(
                     f"Requested motion_control='{mc_req}', but matching Wan {mc_req} weights are not installed "
@@ -5554,24 +5608,28 @@ def build_app(state: StudioState) -> web.Application:
                 )
             )
         warnings: list[str] = []
-        if custom_pose_kfs_norm and (anim_item.get("animMode") == "flf2v" or not any(avail_mc.values())):
+        if custom_pose_kfs_norm and (video_backend != "wan2.2" or anim_item.get("animMode") == "flf2v" or not any(avail_mc.values())):
             kin_parts = [pose_control.describe_pose_kinematics(kf["joints"]) for kf in custom_pose_kfs_norm[:3]]
             kin_cue = "; ".join(p for p in kin_parts if p)
             if kin_cue:
                 anim_item["prompt"] = f"{anim_item['prompt']}, {kin_cue}"
             reason = (
-                "FLF2V keyframe interpolation bypasses Fun-Control/VACE pose video"
-                if anim_item.get("animMode") == "flf2v"
-                else "no Wan 2.2 Fun-Control or Wan VACE weights are installed in models/diffusion_models"
+                f"video_backend='{video_backend}' uses text/keyframe conditioning"
+                if video_backend != "wan2.2"
+                else (
+                    "FLF2V keyframe interpolation bypasses Fun-Control/VACE pose video"
+                    if anim_item.get("animMode") == "flf2v"
+                    else "no Wan 2.2 Fun-Control or Wan VACE weights are installed in models/diffusion_models"
+                )
             )
             warnings.append(
                 f"Custom pose skeleton/keyframes requested, but {reason}; applied kinematic text guidance ({kin_cue or 'custom pose'}) instead."
             )
-        if (not is_undistilled) and str(anim_item.get("negative") or neg_suffix or "").strip():
+        if video_backend == "wan2.2" and (not is_undistilled) and str(anim_item.get("negative") or neg_suffix or "").strip():
             warnings.append(
                 "Running Wan 2.2 with quality_tier='lightning4' (cfg=1.0, 4 steps, 512px) disables negative prompts and softens pixel detail; use quality_tier='pixel_high' or 'high20' for sharp sprites and strict negative locks."
             )
-        if is_high20 and int(anim_item.get("frames", 0)) >= 33 and not anim_item.get("chainedFlf2v"):
+        if video_backend == "wan2.2" and is_high20 and int(anim_item.get("frames", 0)) >= 33 and not anim_item.get("chainedFlf2v"):
             warnings.append(
                 "Long 33+ raw-frame generation with quality_tier='high20' (640px, 20 steps) can approach 16 GB VRAM limits; consider quality_tier='pixel_high' or multi-keyframe FLF2V `keyframes` chaining."
             )
@@ -5584,6 +5642,71 @@ def build_app(state: StudioState) -> web.Application:
         if warnings:
             extra_payload["warnings"] = warnings
         return anim_item, anim_defaults, project_id or "", character_id or "", ([extra_payload] if extra_payload else [])
+
+    @routes.get("/api/video_workflows")
+    async def api_list_video_workflows(req: web.Request) -> web.Response:
+        probe = str(req.query.get("probe", "1")).strip().lower() not in ("0", "false", "no")
+        data = await asyncio.to_thread(
+            video_workflow_adapters.list_video_workflows,
+            base_url=COMFYUI_URL,
+            output_root=OUTPUT_ROOT,
+            probe_comfy=probe,
+        )
+        return web.json_response(data)
+
+    @routes.get("/api/video_workflows/{workflow_id}")
+    async def api_get_video_workflow(req: web.Request) -> web.Response:
+        try:
+            doc = await asyncio.to_thread(
+                video_workflow_adapters.load_custom_workflow_doc,
+                req.match_info["workflow_id"],
+                output_root=OUTPUT_ROOT,
+            )
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise web.HTTPNotFound(text=str(exc)) from exc
+        return web.json_response({"ok": True, "workflow": doc})
+
+    @routes.post("/api/video_workflows")
+    async def api_save_video_workflow(req: web.Request) -> web.Response:
+        body = await _read_json_dict(req)
+        raw_id = str(body.get("id") or body.get("workflow_id") or body.get("workflowId") or body.get("name") or "").strip()
+        raw_id = _sanitize_slug(raw_id, "custom_video_workflow")
+        raw_graph = body.get("prompt") or body.get("workflow") or body.get("graph")
+        if isinstance(raw_graph, str) and raw_graph.strip():
+            try:
+                raw_graph = json.loads(raw_graph)
+            except json.JSONDecodeError as exc:
+                raise web.HTTPBadRequest(text=f"Invalid workflow JSON string: {exc}") from exc
+        bindings = body.get("bindings") if isinstance(body.get("bindings"), dict) else None
+        try:
+            saved = await asyncio.to_thread(
+                video_workflow_adapters.save_custom_workflow,
+                raw_id,
+                raw_graph,
+                name=str(body.get("name") or raw_id),
+                description=str(body.get("description") or ""),
+                bindings=bindings,
+                output_root=OUTPUT_ROOT,
+            )
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        return web.json_response({"ok": True, "workflow": saved})
+
+    @routes.delete("/api/video_workflows/{workflow_id}")
+    async def api_delete_video_workflow(req: web.Request) -> web.Response:
+        try:
+            deleted = await asyncio.to_thread(
+                video_workflow_adapters.delete_custom_workflow,
+                req.match_info["workflow_id"],
+                output_root=OUTPUT_ROOT,
+            )
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        if not deleted:
+            raise web.HTTPNotFound(text="Custom workflow not found (or is a read-only bundled template)")
+        return web.json_response({"ok": True, "deleted": req.match_info["workflow_id"]})
 
     @routes.post("/api/run/animate")
     async def api_run_animate(req: web.Request) -> web.Response:
@@ -5637,6 +5760,9 @@ def build_app(state: StudioState) -> web.Application:
             "canonicalScale", "canonical_scale", "wanQuant", "wan_quant",
             "sageAttention", "sage_attention", "compileBackend", "compile_backend",
             "motionControl", "motion_control", "easyCache", "easy_cache",
+            "videoBackend", "video_backend", "videoWorkflowId", "video_workflow_id",
+            "customWorkflow", "custom_workflow", "workflowBindings", "workflow_bindings",
+            "videoModelOverrides", "video_model_overrides", "syncAudio", "sync_audio",
         )
         shared_defaults = {k: body[k] for k in shared_keys if k in body}
         ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")

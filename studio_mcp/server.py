@@ -525,6 +525,17 @@ TOOLS: list[dict[str, Any]] = [
                 "sage_attention": {"type": "string", "enum": ["auto", "sdpa", "cuda_fp16", "triton"], "default": "auto", "description": "Selective Wan 2.2 SageAttention 2.x override (sdpa disables)."},
                 "compile_backend": {"type": "string", "enum": ["none", "inductor", "cudagraphs"], "default": "none", "description": "Optional TorchCompileModel backend for steady-state Wan 2.2 batches."},
                 "canonical_scale": {"type": "boolean", "description": "Optional canonical foot-to-head scale lock across walk/attack/jump/death presets."},
+                "video_backend": {
+                    "type": "string",
+                    "enum": ["wan2.2", "minimax_h3", "ltx_video", "custom_workflow"],
+                    "default": "wan2.2",
+                    "description": "Local ComfyUI video backend: wan2.2 (default), minimax_h3 (MiniMax H3 video + synced stereo audio), ltx_video, or custom_workflow.",
+                },
+                "video_workflow_id": {"type": "string", "description": "Optional saved or bundled ComfyUI Export (API) workflow template ID."},
+                "custom_workflow": {"type": "object", "description": "Optional inline ComfyUI Export (API) workflow JSON object."},
+                "workflow_bindings": {"type": "object", "description": "Optional explicit node ID overrides ({start_image_node, end_image_node, prompt_node, negative_node})."},
+                "video_model_overrides": {"type": "object", "description": "Optional checkpoint/VAE/CLIP filename overrides ({unet_name, clip_name, video_vae_name, audio_vae_name})."},
+                "sync_audio": {"type": "boolean", "default": True, "description": "Automatically attach synchronized stereo audio (e.g. MiniMax H3) onto the animation timeline at frame 0."},
             },
             "required": ["source_job_id", "source_file"],
             "additionalProperties": False,
@@ -574,6 +585,12 @@ TOOLS: list[dict[str, Any]] = [
                             "custom_pose_joints": {"type": "object"},
                             "custom_pose_keyframes": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "object"}},
                             "easy_cache": {"type": "number", "minimum": 0.0, "maximum": 0.5},
+                            "video_backend": {"type": "string", "enum": ["wan2.2", "minimax_h3", "ltx_video", "custom_workflow"]},
+                            "video_workflow_id": {"type": "string"},
+                            "custom_workflow": {"type": "object"},
+                            "workflow_bindings": {"type": "object"},
+                            "video_model_overrides": {"type": "object"},
+                            "sync_audio": {"type": "boolean"},
                         },
                         "required": ["source_job_id", "source_file"],
                     },
@@ -593,6 +610,12 @@ TOOLS: list[dict[str, Any]] = [
                 "sage_attention": {"type": "string", "enum": ["auto", "sdpa", "cuda_fp16", "triton"], "default": "auto"},
                 "compile_backend": {"type": "string", "enum": ["none", "inductor", "cudagraphs"], "default": "none"},
                 "canonical_scale": {"type": "boolean"},
+                "video_backend": {"type": "string", "enum": ["wan2.2", "minimax_h3", "ltx_video", "custom_workflow"]},
+                "video_workflow_id": {"type": "string"},
+                "custom_workflow": {"type": "object"},
+                "workflow_bindings": {"type": "object"},
+                "video_model_overrides": {"type": "object"},
+                "sync_audio": {"type": "boolean"},
             },
             "required": ["items"],
             "additionalProperties": False,
@@ -2637,6 +2660,7 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "capabilities": st.get("capabilities", {}),
             "telemetry": st.get("telemetry", {}),
             "comfy": st.get("comfy", {}),
+            "video_workflows": st.get("video_workflows", {}),
             "active_job": st.get("job", {}),
             "queue": st.get("queue", {}),
             "profiles_count": len(st.get("profiles", [])),
@@ -3125,6 +3149,18 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             payload["canonicalScale"] = bool(args["canonical_scale"])
         if args.get("easy_cache") is not None:
             payload["easyCache"] = float(args["easy_cache"])
+        if args.get("video_backend"):
+            payload["videoBackend"] = str(args["video_backend"]).strip()
+        if args.get("video_workflow_id"):
+            payload["videoWorkflowId"] = str(args["video_workflow_id"]).strip()
+        if isinstance(args.get("custom_workflow"), dict):
+            payload["customWorkflow"] = dict(args["custom_workflow"])
+        if isinstance(args.get("workflow_bindings"), dict):
+            payload["workflowBindings"] = dict(args["workflow_bindings"])
+        if isinstance(args.get("video_model_overrides"), dict):
+            payload["videoModelOverrides"] = dict(args["video_model_overrides"])
+        if "sync_audio" in args and args["sync_audio"] is not None:
+            payload["syncAudio"] = bool(args["sync_audio"])
         return _http_json("/api/run/animate", method="POST", body=payload)
 
     if name == "batch_animate_sprites":
@@ -3166,6 +3202,18 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 entry["customPoseKeyframes"] = list(it["custom_pose_keyframes"])
             if it.get("easy_cache") is not None:
                 entry["easyCache"] = float(it["easy_cache"])
+            if it.get("video_backend"):
+                entry["videoBackend"] = str(it["video_backend"]).strip()
+            if it.get("video_workflow_id"):
+                entry["videoWorkflowId"] = str(it["video_workflow_id"]).strip()
+            if isinstance(it.get("custom_workflow"), dict):
+                entry["customWorkflow"] = dict(it["custom_workflow"])
+            if isinstance(it.get("workflow_bindings"), dict):
+                entry["workflowBindings"] = dict(it["workflow_bindings"])
+            if isinstance(it.get("video_model_overrides"), dict):
+                entry["videoModelOverrides"] = dict(it["video_model_overrides"])
+            if "sync_audio" in it and it["sync_audio"] is not None:
+                entry["syncAudio"] = bool(it["sync_audio"])
             items_out.append(entry)
         payload: dict[str, Any] = {"items": items_out}
         if args.get("project_id"):
@@ -3195,6 +3243,18 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             payload["canonicalScale"] = bool(args["canonical_scale"])
         if args.get("easy_cache") is not None:
             payload["easyCache"] = float(args["easy_cache"])
+        if args.get("video_backend"):
+            payload["videoBackend"] = str(args["video_backend"]).strip()
+        if args.get("video_workflow_id"):
+            payload["videoWorkflowId"] = str(args["video_workflow_id"]).strip()
+        if isinstance(args.get("custom_workflow"), dict):
+            payload["customWorkflow"] = dict(args["custom_workflow"])
+        if isinstance(args.get("workflow_bindings"), dict):
+            payload["workflowBindings"] = dict(args["workflow_bindings"])
+        if isinstance(args.get("video_model_overrides"), dict):
+            payload["videoModelOverrides"] = dict(args["video_model_overrides"])
+        if "sync_audio" in args and args["sync_audio"] is not None:
+            payload["syncAudio"] = bool(args["sync_audio"])
         return _http_json("/api/run/animate/batch", method="POST", body=payload)
 
     if name == "export_pack":

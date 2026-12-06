@@ -705,11 +705,49 @@
             </div>
 
             <div>
-              <label class="field-label" for="animQualitySel">Wan 2.2 Quality Tier</label>
-              <select class="input" id="animQualitySel">
-                <option value="lightning4" selected>Fast 4-Step (512 px)</option>
-                <option value="high20">High Detail 20-Step (640 px)</option>
+              <label class="field-label" for="animVideoBackendSel">Local Video Model</label>
+              <select class="input" id="animVideoBackendSel">
+                <option value="wan2.2" selected>Wan 2.2 14B (Two-Phase Default)</option>
+                <option value="minimax_h3">MiniMax H3 (Video + Synced Audio)</option>
+                <option value="ltx_video">LTX-Video (Fast Single-Pass)</option>
+                <option value="custom_workflow">Custom ComfyUI Workflow JSON</option>
               </select>
+            </div>
+
+            <div>
+              <label class="field-label" for="animQualitySel">Quality / Step Tier</label>
+              <select class="input" id="animQualitySel">
+                <option value="lightning4" selected>Fast Distilled (4-6 Steps)</option>
+                <option value="pixel_high">Pixel Crisp (16 Steps)</option>
+                <option value="high20">High Detail (20 Steps)</option>
+              </select>
+            </div>
+
+            <div class="full-span" id="animWorkflowAudioRow" style="display:none;background:rgba(255,255,255,0.03);border:1px solid var(--border);border-radius:8px;padding:10px 12px">
+              <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between">
+                <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px">
+                  <input type="checkbox" id="animSyncAudioChk" checked>
+                  <span><b>Auto-Sync Native Audio to Timeline</b> (attaches generated stereo WAV at frame 0 for Godot / Unity export)</span>
+                </label>
+                <span class="field-hint" id="animBackendReadyBadge"></span>
+              </div>
+              <div id="animCustomWorkflowControls" style="display:none;margin-top:10px">
+                <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">
+                  <div style="flex:1;min-width:220px">
+                    <label class="field-label" for="animWorkflowIdSel">ComfyUI API Workflow Template</label>
+                    <select class="input" id="animWorkflowIdSel">
+                      <option value="">Select a saved or bundled API workflow...</option>
+                    </select>
+                  </div>
+                  <div>
+                    <input type="file" id="animWorkflowFileInput" accept=".json,application/json" style="display:none">
+                    <button type="button" class="btn btn-sm" id="animUploadWorkflowBtn">Import Export (API) JSON…</button>
+                  </div>
+                </div>
+                <div class="field-hint" id="animWorkflowBindHint" style="margin-top:6px">
+                  Export any video workflow from ComfyUI via <b>Workflow → Export (API)</b>. Studio auto-binds <code>LoadImage</code>, prompts, seed, frames, and <code>SaveImage</code> / <code>VHS_VideoCombine</code> / <code>SaveAudio</code>.
+                </div>
+              </div>
             </div>
 
             <div>

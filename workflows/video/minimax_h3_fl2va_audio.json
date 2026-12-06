@@ -1,0 +1,132 @@
+{
+  "id": "minimax_h3_fl2va_audio",
+  "name": "MiniMax H3 FL2VA + Synced Stereo Audio (Reference API Template)",
+  "description": "ComfyUI Export (API) template for MiniMax H3 First/Last Frame to Video with native stereo audio output (`SaveImage` + `SaveAudio`). Customize checkpoint names or drop your own exported H3 workflow in Studio.",
+  "bindings": {
+    "start_image_node": "4",
+    "end_image_node": "6",
+    "prompt_node": "7",
+    "negative_node": "5"
+  },
+  "prompt": {
+    "1": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      }
+    },
+    "2": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "type": "minimax",
+        "device": "default"
+      }
+    },
+    "3": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+      }
+    },
+    "4": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "{{START_IMAGE}}"
+      },
+      "_meta": {
+        "title": "start_image"
+      }
+    },
+    "5": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "{{NEGATIVE_PROMPT}}",
+        "clip": ["2", 0]
+      },
+      "_meta": {
+        "title": "negative_prompt"
+      }
+    },
+    "6": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "{{END_IMAGE}}"
+      },
+      "_meta": {
+        "title": "end_image"
+      }
+    },
+    "7": {
+      "class_type": "MiniMaxH3FirstLastFrameToVideo",
+      "inputs": {
+        "clip": ["2", 0],
+        "vae": ["3", 0],
+        "prompt": "{{PROMPT}}",
+        "first_frame": ["4", 0],
+        "last_frame": ["6", 0],
+        "width": "{{WIDTH}}",
+        "height": "{{HEIGHT}}",
+        "length": "{{FRAMES}}"
+      }
+    },
+    "8": {
+      "class_type": "MiniMaxH3SigmaShift",
+      "inputs": {
+        "model": ["1", 0],
+        "shift_video": 12.0,
+        "shift_audio": 3.0
+      }
+    },
+    "9": {
+      "class_type": "KSampler",
+      "inputs": {
+        "seed": "{{SEED}}",
+        "steps": "{{STEPS}}",
+        "cfg": "{{CFG}}",
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "denoise": 1.0,
+        "model": ["8", 0],
+        "positive": ["7", 0],
+        "negative": ["5", 0],
+        "latent_image": ["7", 1]
+      }
+    },
+    "10": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": ["9", 0],
+        "vae": ["3", 0]
+      }
+    },
+    "11": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "{{OUTPUT_PREFIX}}",
+        "images": ["10", 0]
+      }
+    },
+    "12": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+      }
+    },
+    "13": {
+      "class_type": "VAEDecodeAudio",
+      "inputs": {
+        "samples": ["9", 0],
+        "vae": ["12", 0]
+      }
+    },
+    "14": {
+      "class_type": "SaveAudio",
+      "inputs": {
+        "audio": ["13", 0],
+        "filename_prefix": "{{OUTPUT_PREFIX}}_audio"
+      }
+    }
+  }
+}
