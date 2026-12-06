@@ -1692,6 +1692,7 @@ function _drawDirPlayerFrame() {
   const dx = (w - dw) * 0.5;
   const dy = (h - dh) * 0.5;
   ctx.imageSmoothingEnabled = !kit.pixel_crisp;
+  if (!kit.pixel_crisp) ctx.imageSmoothingQuality = "high";
   ctx.drawImage(img, sx, sy, cw, ch, dx, dy, dw, dh);
   if (labelEl) {
     labelEl.textContent = `${clip.direction.toUpperCase()} · ${clip.action} · Frame ${fIdx + 1}/${totalFrames}`;
