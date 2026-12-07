@@ -17,6 +17,7 @@ if os.environ.get("STUDIO_MANAGED_LAPTOP") == "1":
         from aiohttp import web
         from server import PromptServer
         from . import laptop_memory
+        from .laptop_upscale import StudioLaptopUpscaleModelLoader
 
         report = laptop_memory.install(execution, model_management, torch)
 
@@ -300,6 +301,9 @@ NODE_CLASS_MAPPINGS = {
     "StudioLoadConditioningBatch": StudioLoadConditioningBatch,
     "StudioPatchSageAttention": StudioPatchSageAttention,
 }
+
+if os.environ.get("STUDIO_MANAGED_LAPTOP") == "1":
+    NODE_CLASS_MAPPINGS["StudioLaptopUpscaleModelLoader"] = StudioLaptopUpscaleModelLoader
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "StudioSaveConditioning": "Studio Save Conditioning",

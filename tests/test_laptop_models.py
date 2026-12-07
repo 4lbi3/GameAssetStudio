@@ -31,6 +31,23 @@ def test_workbench_selects_only_the_laptop_upscaler(tmp_path, monkeypatch):
     assert inspect_upscale_capabilities(tmp_path)["esrgan_models"] == [selected.name]
 
 
+@pytest.mark.parametrize(("profile", "managed", "loader"), [
+    ("laptop-6gb", "1", "StudioLaptopUpscaleModelLoader"),
+    ("laptop-6gb", "0", "UpscaleModelLoader"),
+    ("upstream", "1", "UpscaleModelLoader"),
+])
+def test_workbench_uses_full_weight_loading_only_for_managed_laptop(profile, managed, loader, monkeypatch):
+    from studio_runtime.ai_outpaint_upscale import build_esrgan_upscale_graph
+
+    monkeypatch.setenv("STUDIO_GPU_PROFILE", profile)
+    monkeypatch.setenv("STUDIO_MANAGED_COMFY", managed)
+    model_name = Path(laptop_models.FILES["realesr_anime"]["rel_dest"]).name
+    graph = build_esrgan_upscale_graph("input.png", model_name)
+
+    assert graph["1"] == {"class_type": loader, "inputs": {"model_name": model_name}}
+    assert graph["3"] == {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["1", 0], "image": ["2", 0]}}
+
+
 @pytest.mark.parametrize("change", ["license", "publisher", "digest", "filename", "revision", "duplicate", "gated", "parent"])
 def test_hub_download_requires_reviewed_identity(change):
     spec = laptop_models.FILES["qwen3_4b_q4"]

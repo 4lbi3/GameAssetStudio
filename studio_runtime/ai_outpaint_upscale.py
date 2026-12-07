@@ -576,8 +576,11 @@ def stage_ai_outpaint(
 
 def build_esrgan_upscale_graph(uploaded_name: str, model_name: str, *, prefix: str = "slice32_esrgan") -> dict[str, dict[str, Any]]:
     """Build native ComfyUI Real-ESRGAN upscale graph using UpscaleModelLoader + ImageUpscaleWithModel."""
+    loader = "UpscaleModelLoader"
+    if laptop_models.active() and os.environ.get("STUDIO_MANAGED_COMFY") == "1":
+        loader = "StudioLaptopUpscaleModelLoader"
     return {
-        "1": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": str(model_name).strip()}},
+        "1": {"class_type": loader, "inputs": {"model_name": str(model_name).strip()}},
         "2": {"class_type": "LoadImage", "inputs": {"image": uploaded_name}},
         "3": {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["1", 0], "image": ["2", 0]}},
         "4": {"class_type": "SaveImage", "inputs": {"images": ["3", 0], "filename_prefix": prefix}},

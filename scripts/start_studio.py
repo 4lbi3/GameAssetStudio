@@ -18,7 +18,8 @@ def windows_session():
     import win32api
     import win32job
 
-    job = win32job.CreateJobObject(None, None)
+    # pywin32 accepts an empty string for an unnamed job.
+    job = win32job.CreateJobObject(None, "")
     limits = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
     limits["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, limits)

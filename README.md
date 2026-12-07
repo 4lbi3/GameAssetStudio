@@ -14,7 +14,7 @@ The sprite, animation, audio and engine export tools come from [JaySpiffy/GameAs
 
 On Windows, run `.\Start-Studio.bat` from PowerShell after setup. The launcher stays in the foreground and stops the services it started when you press Ctrl+C or close PowerShell. Linux and macOS use `./start-studio.sh`. The native workflow has been tested on Linux with a CPU backend. [Native setup and launch instructions](#start-natively-from-a-terminal)
 
-**Native RTX 3060 Laptop profile.** The default library offers five files. Klein 4 stills and reference edits use the publisher’s FP8 denoiser, a CPU Q4_K_M text encoder and the two tiny FP16 TAEF2 files. Workbench upscaling needs only the independent Real-ESRGAN file. The estimated total is **6.20 GiB**, compared with **36.60 GiB** for the upstream starter. The managed backend offloads models after each node and caps the PyTorch CUDA allocator at up to 5 GiB. CPU codec and upscaler tests passed. A complete run on a physical 6 GB RTX 3060 Laptop is pending. [Exact models, licenses, quantization choices and stage measurements](docs/LAPTOP_MODELS.md)
+**Native RTX 3060 Laptop profile.** The five verified model files total **6.12 GiB**. Klein 4 stills and reference edits use the publisher’s FP8 denoiser, a CPU Q4_K_M text encoder and the two FP16 TAEF2 files. Workbench upscaling needs only Real-ESRGAN. On Windows, all three workflows passed with the native launcher on an RTX 3060 Laptop GPU with 6 GB VRAM. [Measured results](#rtx-3060-laptop-verification) · [Model catalog and licenses](docs/LAPTOP_MODELS.md)
 
 **Commercial game assets in the EU.** The selection targets local production and sale of exported files without model royalties, revenue caps, mandatory asset credits or game source disclosure. Studio checks the two Hub publishers’ release metadata before download. Editing imported sprites and procedural audio need no weights. [Commercial asset guidance](#using-exports-in-a-commercial-game)
 
@@ -104,6 +104,19 @@ Launch the backend in the same terminal session. Substitute your installed paths
 To reuse these paths on subsequent launches, set the environment variables `COMFYUI_DIR` and `COMFYUI_PYTHON`. On Linux and macOS the shell launcher accepts the same flags. The launcher starts local ComfyUI on port 8188 with the Studio models, input, output and custom-node directories. In the default laptop profile, select **Klein 4** and **laptop_klein** for 512 × 512 stills. The text encoder and VAE run on CPU. The managed CUDA backend streams the denoiser and releases managed weights between graph nodes. The native audio service uses procedural engines. Add `--comfy-cpu` for CPU operation. An independently managed `COMFYUI_URL` has its own memory policy.
 
 Inspect the laptop catalog offline with `python scripts/download_models.py --preset laptop --dry-run`. To use the original catalog and workflows on other hardware, launch with `--profile upstream`. The upstream starter still targets at least 12 GB VRAM. [Catalog review and GPU verification command](docs/LAPTOP_MODELS.md)
+
+### RTX 3060 Laptop verification
+
+Verified on Windows with `Start-Studio.bat --comfy-dir <path>`, the default `laptop-6gb` profile and the pinned ComfyUI and ComfyUI-GGUF revisions above. The five downloaded files passed SHA-256 verification. The managed backend reported a PyTorch CUDA allocator budget of 4,106 MiB for this run.
+
+| Workflow | Verified output | Peak PyTorch CUDA memory reserved |
+| --- | --- | ---: |
+| Klein 4 text-to-image, 4 steps | 512 × 512 PNG | 488 MiB |
+| Klein 4 single-reference edit, 4 steps | 512 × 512 PNG | 694 MiB |
+| Workbench Real-ESRGAN 4× | 128 × 128 → 512 × 512 PNG | 24 MiB |
+| Workbench Real-ESRGAN 4×, preview and apply | 512 × 512 → 2048 × 2048 PNG | 218 MiB |
+
+The saved 2048 × 2048 PNG matched the Workbench preview pixel for pixel. ComfyUI reported zero managed model weight bytes on CUDA after each node. The peaks measure memory reserved by PyTorch’s allocator. CUDA and the rest of the system can use additional VRAM. [How to rerun the Klein checks](docs/LAPTOP_MODELS.md#stage-memory-budget)
 
 ## Hardware & Compatibility
 
