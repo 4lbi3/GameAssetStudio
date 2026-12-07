@@ -3587,8 +3587,8 @@ function renderAudioKitEditor() {
   titleEl.textContent = kit.name || kit.id;
   document.getElementById("audioEditorEngineBadge").textContent = `${kit.category || "sfx"} · ${kit.engine || "sfx"}`;
   const licEl = document.getElementById("audioEditorLicenseBadge");
-  licEl.textContent = kit.license_tier || "commercial_indie";
-  licEl.className = `pill ${kit.license_tier === "non_commercial_research" ? "err" : "teal"}`;
+  licEl.textContent = kit.license_tier ? "Engine terms · " + kit.license_tier : "Engine terms pending";
+  licEl.className = kit.license_tier === "non_commercial_research" ? "pill err" : "pill";
   document.getElementById("audioEditorStatusBadge").textContent = kit.status || "ready";
   document.getElementById("audioEditorMeta").textContent = `${kit.license_note || ""} · ${kit.prompt || ""}`;
 

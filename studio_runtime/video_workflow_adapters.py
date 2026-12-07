@@ -980,7 +980,7 @@ def list_video_workflows(
             "label": "Wan 2.2 14B (Two-Phase Default)",
             "supports_flf2v": True,
             "supports_synced_audio": False,
-            "license_note": "Apache 2.0 (commercial-safe)",
+            "license_note": "Wan base model: Apache 2.0. Check the conversions and adapters used for this video.",
             "ready": bool(caps.get("wan2_2_ready", False)),
         },
         {

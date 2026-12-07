@@ -18,7 +18,7 @@ On Windows, run `.\Start-Studio.bat` from PowerShell after setup. The launcher s
 
 - **6 GB VRAM.** The target is local generation on an RTX 3060 Laptop. The current starter preset targets 12 GB or more. Validation on the 6 GB GPU is pending.
 - **Smaller downloads.** Upstream already supports GGUF quantization. Its starter preset lists 36.60 GiB of weights in a download dry run. The fork aims to reduce that total with a smaller selection of quantized models.
-- **Commercial use in the European Union.** The code carries the MIT license. The planned preset will require permissive terms for every included weight, including encoders, adapters and quantized derivatives. The Windows base already includes LGPL components. The optional ComfyUI backend uses GPLv3. [Dependency license inventory](docs/DEPENDENCY_LICENSES.md) · [Model and audio licenses](#model--audio-licenses)
+- **Assets for commercial games in the EU.** The goal is to generate sprites, animations and audio locally and ship the exported files in a paid game, with no model royalties, revenue cap, mandatory asset credit or obligation to release the game’s source. Review both commercial production and use of the resulting files for each component actually used. [Commercial game asset guidance](#using-exports-in-a-commercial-game)
 
 **Current model selection.** The library offers individual upstream downloads. The 12 GB starter includes two Q4 denoisers (11.96 and 12.39 GiB) and an 8.74 GiB text encoder. For the 6 GB target, the image candidate is FLUX.2 Klein 4B with a 4-bit denoiser, a 4-bit Qwen3-4B text encoder and the TAEF2 image codec. Only the codec has been tested in isolation. [Laptop candidate, sizes and test results](docs/LAPTOP_MODELS.md)
 
@@ -90,7 +90,7 @@ python3.12 -m venv .venv
 ./start-studio.sh
 ```
 
-The launcher opens the local model library at **http://127.0.0.1:8190/models**. Each entry shows its purpose, publisher, local status and disk usage. Choose **Verified permissive terms** in the weight license filter to show only files whose license was checked at a specific revision. Audio snapshot sizes come from the publisher’s file metadata when reachable. Only **Download** starts a weight download. The library shows queued transfers, progress and retries, and checks file sizes before marking a model available. Gated audio repositories may require accepting the publisher’s terms and setting `HF_TOKEN` before launch.
+The launcher opens the local model library at **http://127.0.0.1:8190/models**. Each entry shows its purpose, publisher, local status and disk usage. The **Commercial game assets** filter shows the assessment for each component. A complete workflow also depends on the other components it runs and the source material you supply. Audio snapshot sizes come from the publisher’s file metadata when reachable. Only **Download** starts a weight download. The library shows queued transfers, progress and retries, and checks file sizes before marking a model available. Gated audio repositories may require accepting the publisher’s terms and setting `HF_TOKEN` before launch.
 
 Choose **Open Studio** at any time to use installed features, sprite import, editing or procedural audio. Reopen **Model library** from the Studio sidebar. Pass `--no-browser` to print the URL when running headless.
 The foreground launcher runs the UI/API and procedural Audio Studio together. Keep the terminal open while using them. Press **Ctrl+C** for a normal shutdown. Closing the PowerShell window also ends the services and their child processes. To launch directly from an activated environment, run `python scripts/start_studio.py`.
@@ -170,6 +170,17 @@ pytest -v
 ```
 
 ---
+
+## Using exports in a commercial game
+
+| What you ship | What the review supports |
+| --- | --- |
+| Your own sprites, edited or packed with the Workbench | You can sell a game containing the exported images. Editing and packing add no Studio royalty, credit requirement or source-release obligation to the images. Imported art retains its original terms. |
+| WAV files from Procedural Synth, Procedural VO or Procedural Loop BGM | These built-in engines synthesize audio locally without a learned model or sample library. The project identifies them as CC0. Their original synthesized sounds can be shipped in a paid game without a Studio royalty or attribution. Rights to supplied dialogue and any mixed-in recordings still apply. [Audio engines](studio_audio/server.py) · [Synthesis implementation](studio_runtime/audio_post.py) |
+| Neural images or animations | Black Forest Labs publishes the original Klein 4B denoiser and its original FLUX.2 autoencoder under Apache-2.0. The revision-pinned TAEF2 codec uses MIT. Those components add no identified commercial restriction on ordinary images. The complete 6 GB GGUF pipeline still needs review of its specific conversions and any adapters actually used. [Publisher’s terms for the original components](https://github.com/black-forest-labs/flux2) · [TAEF2 license](https://github.com/madebyollin/taesd/blob/fdbae2df989db95761f482efb8977e1182fb68d2/LICENSE) |
+| Neural sound, voices or music | TangoFlux’s published terms restrict commercial production. Stable Audio Open Small has conditional commercial terms, including a revenue threshold. Both fall outside the unconditional selection. Other neural audio chains need individual review, including permission for any reference voice. [TangoFlux terms](https://github.com/declare-lab/TangoFlux#license) · [Stable Audio Open Small model card](https://huggingface.co/stabilityai/stable-audio-open-small) |
+
+Running GPL or LGPL software locally generally adds no license condition to an ordinary exported PNG or WAV. GPLv3 section 2 explains when an output is itself a covered work. Bundling Studio code, model files or game plugins is a separate distribution decision. For assets, check the rights to each reference, sample, voice or other third-party material that the export incorporates. [GPLv3 section 2 in ComfyUI](https://github.com/Comfy-Org/ComfyUI/blob/cdbb7ff516edcaca402a13e6ce9f28dbed743c0b/LICENSE#L156-L162) · [Software dependency inventory](docs/DEPENDENCY_LICENSES.md)
 
 ## Model & Audio Licenses
 

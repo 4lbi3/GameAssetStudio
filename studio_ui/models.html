@@ -13,10 +13,17 @@
     <header><span class="brand">GameAssetStudio</span><a class="primary" href="/">Open Studio →</a></header>
     <h1>Model library</h1>
     <p>Download models for the features you want. Sprite import, Workbench editing and procedural audio are available immediately.</p>
-    <p>The catalog includes models for larger GPUs and models with commercial-use restrictions. Sizes below describe storage. The RTX 3060 Laptop (6 GB) still needs an end-to-end generation test.</p>
+    <p>For a commercial game, you can export your own artwork and use the built-in procedural audio engines without downloading weights. For neural assets, check every component used to generate the final file and the rights to your references.</p>
+    <p>Sizes below describe storage. The RTX 3060 Laptop (6 GB) still needs an end-to-end generation test.</p>
     <div class="toolbar">
       <label>Category <select id="group"><option value="">All</option><option>Images</option><option>Video</option><option>Audio</option></select></label>
-      <label>Weight license <select id="license"><option value="">All</option><option value="reviewed">Verified permissive terms</option></select></label>
+      <label>Commercial game assets <select id="license">
+        <option value="">All components</option>
+        <option value="compatible">No model-imposed commercial restriction found</option>
+        <option value="conditional">Commercial use has conditions</option>
+        <option value="restricted">Restricted for commercial production</option>
+        <option value="unreviewed">Needs review</option>
+      </select></label>
       <label>Search <input type="search" id="search" placeholder="Name or feature"></label>
       <span id="summary"></span>
     </div>
@@ -24,7 +31,7 @@
     <div id="rows"></div>
     <template id="row">
       <article>
-        <div class="description"><h2></h2><p class="usage"></p><p class="license"></p><details><summary>File location and source</summary><code></code><a class="source" target="_blank" rel="noopener noreferrer">Publisher repository</a></details></div>
+        <div class="description"><h2></h2><p class="usage"></p><p class="game-use"></p><details><summary>Terms, file location and source</summary><p class="license"></p><code></code><a class="source" target="_blank" rel="noopener noreferrer">Publisher repository</a></details></div>
         <div class="storage"><strong class="status"></strong><span class="size"></span><span class="local"></span><progress hidden></progress><span class="error"></span></div>
         <div class="actions"><button type="button" class="check">Check size</button><button type="button" class="download">Download</button></div>
       </article>

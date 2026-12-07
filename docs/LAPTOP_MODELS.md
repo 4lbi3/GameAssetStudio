@@ -4,7 +4,7 @@ The target machine has 6 GB of VRAM. **There is no validated image or video gene
 
 ## Image generation candidate
 
-For text-to-image and reference editing, the proposed pipeline uses a four-step FLUX.2 Klein 4B denoiser and a Qwen3-4B text encoder, both in 4-bit GGUF, with a tiny autoencoder. Black Forest Labs publishes the 4B denoiser under Apache-2.0 and estimates about 8 GB VRAM for its standard implementation. The 9B variant has different license terms. The upstream implementation gets its standard autoencoder from the separate FLUX.2-dev repository. [Publisher comparison and licenses](https://github.com/black-forest-labs/flux2#flux2-klein) · [Publisher model configuration](https://github.com/black-forest-labs/flux2/blob/main/src/flux2/util.py)
+For text-to-image and reference editing, the proposed pipeline uses a four-step FLUX.2 Klein 4B denoiser and a Qwen3-4B text encoder, both in 4-bit GGUF, with a tiny autoencoder. Black Forest Labs publishes the 4B denoiser under Apache-2.0 and estimates about 8 GB VRAM for its standard implementation. The 9B variant has different license terms. Black Forest Labs explicitly licenses its original autoencoder under Apache-2.0, including the file hosted in the FLUX.2-dev repository. The catalog links a third-party repack whose provenance still needs verification. [Publisher comparison and licenses](https://github.com/black-forest-labs/flux2#flux2-klein) · [Publisher model configuration](https://github.com/black-forest-labs/flux2/blob/main/src/flux2/util.py)
 
 | Component | Selection | Evidence and availability in Studio |
 | --- | --- | --- |
@@ -16,7 +16,7 @@ The GGUF distributor documents these model families for stable-diffusion.cpp. Th
 
 ### Using the smaller codec
 
-In the model library, set **Weight license** to **Verified permissive terms** to see weights checked at a specific revision. Download both **FLUX.2 tiny image encoder** and **FLUX.2 tiny image decoder** in the library. Then set the VAE for the Studio fast workflow before launching with your local ComfyUI installation.
+In the model library, set **Commercial game assets** to **No model-imposed commercial restriction found**. This filter assesses individual components for local commercial generation and use of ordinary outputs in a paid game. Download both **FLUX.2 tiny image encoder** and **FLUX.2 tiny image decoder** in the library. Then set the VAE for the Studio fast workflow before launching with your local ComfyUI installation.
 
 ```powershell
 $env:STUDIO_FLUX_VAE = "taef2"

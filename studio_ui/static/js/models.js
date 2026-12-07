@@ -9,6 +9,12 @@ const labels = {
   unverified: "Files found · verification needed", queued: "Queued",
   downloading: "Downloading", error: "Download interrupted"
 };
+const gameUseNotes = {
+  compatible: "This component permits commercial production. No model-imposed restriction on selling the resulting game assets was found.",
+  conditional: "Commercial production requires meeting the publisher’s conditions. Check eligibility before using this component.",
+  restricted: "The published terms restrict using this component for commercial production.",
+  unreviewed: "Commercial production and use of assets in a sold game still need review for this component."
+};
 const number = new Intl.NumberFormat("en-US", {maximumFractionDigits: 2});
 function size(bytes) {
   if (bytes < 1024) return number.format(bytes) + " B";
@@ -79,6 +85,7 @@ function render() {
       card.querySelector(".usage").textContent = model.usage;
       card.querySelector(".source").href = model.source;
       card.querySelector("code").textContent = model.path;
+      card.querySelector(".game-use").textContent = gameUseNotes[model.game_asset_use] || gameUseNotes.unreviewed;
       const terms = model.reviewed_license ? model.reviewed_license + " license checked for this revision." : model.license;
       card.querySelector(".license").textContent = terms || "";
       card.querySelector(".license").hidden = !terms;
@@ -88,7 +95,7 @@ function render() {
       cards.set(key, card);
     }
     card.hidden = Boolean((byId("group").value && model.group !== byId("group").value) ||
-      (byId("license").value && !model.reviewed_license) ||
+      (byId("license").value && byId("license").value !== (model.game_asset_use || "unreviewed")) ||
       !(model.name + " " + model.usage).toLocaleLowerCase().includes(query));
     if (!card.hidden) visible++;
     const job = jobs[key];

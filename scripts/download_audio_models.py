@@ -15,6 +15,7 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
         "subdir": "sfx/stable-audio-open-small",
         "gated": True,
         "license_tier": "commercial_indie",
+        "game_asset_use": "conditional",
         "license_note": "Stability Community License (commercial-free < $1M/yr revenue). Requires HF_TOKEN after accepting license on HuggingFace.",
     },
     "tangoflux": {
@@ -23,6 +24,7 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
         "subdir": "sfx/tangoflux",
         "gated": False,
         "license_tier": "non_commercial_research",
+        "game_asset_use": "restricted",
         "license_note": "Non-commercial / research license — experimental foley only.",
     },
     "qwen3_tts_voicedesign": {

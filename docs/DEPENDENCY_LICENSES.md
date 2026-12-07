@@ -1,6 +1,6 @@
 # Dependency licenses
 
-Reviewed on 7 December 2026. **The native Windows installation already includes copyleft libraries.** Commercial use and distribution solely under permissive terms are different requirements. GPL and LGPL allow commercial use and impose conditions when covered software is distributed. Model publishers can impose separate restrictions on the use of their weights. The fork has no clearance covering the entire stack for commercial distribution in the EU.
+Reviewed on 7 December 2026. This inventory records the terms of software installed with Studio. The fork’s licensing goal concerns the assets a developer ships in a paid game. Using a GPL or LGPL tool locally generally leaves ordinary exported images and sounds outside its redistribution obligations. Review the model terms for commercial generation and output use, along with rights in the inputs. [Using exports in a commercial game](../README.md#using-exports-in-a-commercial-game)
 
 ## Native Studio on Windows
 
@@ -143,7 +143,7 @@ These 88 distributions were present in the Linux CPU backend used for testing. T
 
 The upstream audio installation names the following 52 Python projects directly. For pinned requirements the table uses the specified release. For unpinned requirements it records the PyPI release inspected on the review date. These are publisher declarations and archive checks. They do not constitute a resolved CUDA installation. The deployment also clones ACE-Step from a moving branch and installs native audio tools. [Audio deployment recipe](../Dockerfile.audio) · [ACE-Step project license](https://github.com/ace-step/ACE-Step-1.5/blob/main/LICENSE)
 
-**EnCodec 0.1.1 is a commercial-use blocker for that artifact.** Its PyPI source archive contains a CC-BY-NC-4.0 license. The current upstream repository describes its code as MIT. Use the terms accompanying the artifact when assessing the existing deployment. The audio recipe also names GPL-licensed pykakasi. [EnCodec 0.1.1](https://pypi.org/project/encodec/0.1.1/) · [Upstream EnCodec license statement](https://github.com/facebookresearch/encodec#license)
+**Review EnCodec 0.1.1 for neural audio workflows that use it in commercial production.** Its presence in an optional installation does not impose CC-BY-NC on unrelated game assets or procedural audio. Its PyPI source archive contains a CC-BY-NC-4.0 license. The current upstream repository describes its code as MIT. Use the terms accompanying the artifact when assessing the existing deployment. The audio recipe also names GPL-licensed pykakasi. [EnCodec 0.1.1](https://pypi.org/project/encodec/0.1.1/) · [Upstream EnCodec license statement](https://github.com/facebookresearch/encodec#license)
 
 | Direct dependency and release examined | Declared license or notice |
 | --- | --- |

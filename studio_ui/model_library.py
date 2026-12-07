@@ -110,6 +110,7 @@ class ModelLibrary:
             usage_key = max((k for k in USES if key == k or key.startswith(k + "_")), key=len, default="")
             source = item.get("source") or item["url"].split("/resolve/")[0].split("/releases/download/")[0]
             rows.append(dict(id=key, source=source, name=item["name"], group=group,
+                             game_asset_use=item.get("game_asset_use", "unreviewed"),
                              reviewed_license=item.get("reviewed_license"), usage=USES.get(usage_key, item["name"]),
                              expected=expected, local=actual + partial, status=status, path=str(dest)))
         for key, spec in MODEL_SPECS.items():
@@ -125,6 +126,7 @@ class ModelLibrary:
                 status = "available" if complete and not (folder / ".studio-installing").exists() else "partial" if local else "missing"
             rows.append(dict(id=key, name=spec["repo_id"].split("/")[-1], group="Audio",
                              source=f"https://huggingface.co/{spec['repo_id']}",
+                             game_asset_use=spec.get("game_asset_use", "unreviewed"),
                              usage=AUDIO_USES[spec["target"]], license=spec["license_note"],
                              expected=expected, local=local, status=status, path=str(folder)))
         return rows

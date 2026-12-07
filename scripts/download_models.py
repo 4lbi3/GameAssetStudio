@@ -144,6 +144,7 @@ DOWNLOADS: list[dict[str, Any]] = [
     # --- Fast FLUX.2 [klein] 4B (Apache 2.0) ---
     {
         "id": "flux_klein",
+        "game_asset_use": "compatible",
         "group": "flux",
         "presets": {"full"},
         "name": "FLUX.2 [klein] 4B Diffusion Model (Apache 2.0)",
@@ -176,6 +177,7 @@ DOWNLOADS: list[dict[str, Any]] = [
         "presets": set(),
         "name": "FLUX.2 tiny image encoder (TAEF2, MIT)",
         "reviewed_license": "MIT",
+        "game_asset_use": "compatible",
         "source": "https://github.com/madebyollin/taesd/tree/fdbae2df989db95761f482efb8977e1182fb68d2",
         "url": "https://raw.githubusercontent.com/madebyollin/taesd/fdbae2df989db95761f482efb8977e1182fb68d2/taef2_encoder.pth",
         "rel_dest": "vae_approx/taef2_encoder.pth",
@@ -187,6 +189,7 @@ DOWNLOADS: list[dict[str, Any]] = [
         "presets": set(),
         "name": "FLUX.2 tiny image decoder (TAEF2, MIT)",
         "reviewed_license": "MIT",
+        "game_asset_use": "compatible",
         "source": "https://github.com/madebyollin/taesd/tree/fdbae2df989db95761f482efb8977e1182fb68d2",
         "url": "https://raw.githubusercontent.com/madebyollin/taesd/fdbae2df989db95761f482efb8977e1182fb68d2/taef2_decoder.pth",
         "rel_dest": "vae_approx/taef2_decoder.pth",

@@ -151,3 +151,16 @@ async def test_audio_snapshot_requires_all_files_and_survives_restart(tmp_path, 
 def test_snapshot_paths_stay_inside_model_directory(name):
     with pytest.raises(ValueError):
         model_library.snapshot_files({"sha": "b" * 40, "siblings": [{"rfilename": name, "size": 8}]})
+
+
+def test_commercial_asset_review_is_component_specific(tmp_path):
+    library = model_library.ModelLibrary(tmp_path, tmp_path / "audio")
+    rows = {row["id"]: row for row in library.inventory()}
+    assert rows["flux_klein"]["game_asset_use"] == "compatible"
+    assert rows["flux_tiny_decoder"]["game_asset_use"] == "compatible"
+    assert rows["flux_vae"]["game_asset_use"] == "unreviewed"
+    assert rows["stable_audio_open_small"]["game_asset_use"] == "conditional"
+    assert rows["tangoflux"]["game_asset_use"] == "restricted"
+    # A permissive upstream family label alone does not clear a converted file.
+    assert "Apache 2.0" in rows["concept_q4"]["name"]
+    assert rows["concept_q4"]["game_asset_use"] == "unreviewed"
