@@ -18,7 +18,9 @@ On Windows, run `.\Start-Studio.bat` from PowerShell after setup. The launcher s
 
 - **6 GB VRAM.** The target is local generation on an RTX 3060 Laptop. The current starter preset targets 12 GB or more. Validation on the 6 GB GPU is pending.
 - **Smaller downloads.** Upstream already supports GGUF quantization. Its starter preset lists 36.60 GiB of weights in a download dry run. The fork aims to reduce that total with a smaller selection of quantized models.
-- **Commercial use in the European Union.** The code carries the MIT license. The planned preset will require permissive terms for every included weight, including encoders, adapters and quantized derivatives. Selection and license review are pending. [Model and audio licenses](#model--audio-licenses)
+- **Commercial use in the European Union.** The code carries the MIT license. The planned preset will require permissive terms for every included weight, including encoders, adapters and quantized derivatives. The Windows base already includes LGPL components. The optional ComfyUI backend uses GPLv3. [Dependency license inventory](docs/DEPENDENCY_LICENSES.md) · [Model and audio licenses](#model--audio-licenses)
+
+**Current model selection.** The library offers individual upstream downloads. The 12 GB starter includes two Q4 denoisers (11.96 and 12.39 GiB) and an 8.74 GiB text encoder. For the 6 GB target, the image candidate is FLUX.2 Klein 4B with a 4-bit denoiser, a 4-bit Qwen3-4B text encoder and the TAEF2 image codec. Only the codec has been tested in isolation. [Laptop candidate, sizes and test results](docs/LAPTOP_MODELS.md)
 
 ![Game Asset Studio Create Hub](docs/evidence/slice18_ui_redesign/01_create_hub_hero_and_cards.png)
 
@@ -88,9 +90,9 @@ python3.12 -m venv .venv
 ./start-studio.sh
 ```
 
-The launcher opens the local model library at **http://127.0.0.1:8190/models**. Each entry shows its purpose, local status and disk usage. Audio snapshot sizes come from the publisher’s file metadata when reachable. Only **Scarica** starts a weight download. The library shows queued transfers, progress and retries, and checks file sizes before marking a model available. Gated audio repositories may require accepting the publisher’s terms and setting `HF_TOKEN` before launch.
+The launcher opens the local model library at **http://127.0.0.1:8190/models**. Each entry shows its purpose, publisher, local status and disk usage. Choose **Verified permissive terms** in the weight license filter to show only files whose license was checked at a specific revision. Audio snapshot sizes come from the publisher’s file metadata when reachable. Only **Download** starts a weight download. The library shows queued transfers, progress and retries, and checks file sizes before marking a model available. Gated audio repositories may require accepting the publisher’s terms and setting `HF_TOKEN` before launch.
 
-Choose **Apri Studio** at any time to use installed features, sprite import, editing or procedural audio. Reopen **Model library** from the Studio sidebar. Pass `--no-browser` to print the URL when running headless.
+Choose **Open Studio** at any time to use installed features, sprite import, editing or procedural audio. Reopen **Model library** from the Studio sidebar. Pass `--no-browser` to print the URL when running headless.
 The foreground launcher runs the UI/API and procedural Audio Studio together. Keep the terminal open while using them. Press **Ctrl+C** for a normal shutdown. Closing the PowerShell window also ends the services and their child processes. To launch directly from an activated environment, run `python scripts/start_studio.py`.
 
 ### Image and video generation with native ComfyUI
@@ -171,14 +173,16 @@ pytest -v
 
 ## Model & Audio Licenses
 
-Game Asset Studio's codebase is **MIT licensed** ([`LICENSE`](LICENSE)). Upstream weights downloaded on demand carry the following licenses:
+Game Asset Studio's codebase is **MIT licensed** ([`LICENSE`](LICENSE)). The table summarizes upstream model-family labels. Individual checkpoints, conversions and supporting files can have separate terms. The laptop selection and dependency review record the evidence for the specific components examined.
 
 | Domain | Models | Upstream License |
 | --- | --- | --- |
 | **Stills & Pose/Style Edits** | `Qwen-Image-2512` (GGUF / NVFP4), `Qwen-Image-Edit-2511`, `LightX2V` LoRAs, `FLUX.2 [klein] 4B` | **Apache 2.0** |
+| **Image codecs** | TAEF2 encoder and decoder (MIT), full FLUX.2 VAE from the `flux2-dev` repack (license unverified) | **Mixed** |
+| **MiniMax H3** | Video, audio VAE, prompt encoder and Turbo adapter | **Community terms. EU use requires a separate review.** |
 | **Background Matting** | `BiRefNet-general-epoch_244.onnx` | **MIT** |
 | **Sprite & VFX Animation** | `Wan 2.2 I2V/FLF2V 14B` (FP8 / NVFP4), `UMT5-XXL`, `Wan 2.1 VAE` | **Apache 2.0** |
-| **Voice & Music (`studio-audio`)** | `Qwen3-TTS 1.7B`, `ACE-Step 1.5` (**Apache 2.0**); `Chatterbox` (**MIT**); built-in Procedural Synth (**CC0**) | **Apache 2.0 / MIT / CC0** |
+| **Voice & Music (`studio-audio`)** | `Qwen3-TTS 1.7B` (Apache 2.0), `Chatterbox` (MIT), built-in Procedural Synth (CC0), `ACE-Step 1.5` (project MIT, downloaded checkpoint terms pending verification) | **Apache 2.0 / MIT / CC0** |
 | **Optional SFX (`studio-audio`)** | `Stable Audio Open Small` (Stability Community License, free `< $1M/yr` rev); `TangoFlux` (non-commercial research — flagged in UI/manifests) | **Community / Research** |
 
 ---

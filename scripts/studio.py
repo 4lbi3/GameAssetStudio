@@ -785,7 +785,7 @@ def build_flux2_fast_prompt(
             "class_type": "CLIPLoader",
             "inputs": {"clip_name": "qwen_3_4b.safetensors", "type": "flux2", "device": "default"},
         },
-        "3": {"class_type": "VAELoader", "inputs": {"vae_name": "flux2-vae.safetensors"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": os.environ.get("STUDIO_FLUX_VAE") or "flux2-vae.safetensors"}},
         "10": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["2", 0], "text": prompt_text}},
         "11": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["10", 0]}},
     }

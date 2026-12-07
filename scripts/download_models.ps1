@@ -113,7 +113,7 @@ $Downloads = @(
     },
     @{
         Group = "flux"
-        Name = "FLUX.2 VAE (Apache 2.0)"
+        Name = "FLUX.2 VAE (flux2-dev repack, license unverified)"
         Url = "https://huggingface.co/Comfy-Org/flux2-dev/resolve/main/split_files/vae/flux2-vae.safetensors"
         Dest = Join-Path $RootDir "models\vae\flux2-vae.safetensors"
         ExpectedBytes = [int64]336213556

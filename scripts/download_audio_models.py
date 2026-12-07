@@ -71,7 +71,7 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
         "subdir": "music/ace-step-1.5",
         "gated": False,
         "license_tier": "mit",
-        "license_note": "MIT License (ACE-Step 1.5 Looping BGM / Instrumental / Vocal tracks).",
+        "license_note": "ACE-Step publishes the project under MIT. The specific downloaded checkpoint still needs license verification.",
     },
 }
 

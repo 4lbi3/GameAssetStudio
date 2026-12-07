@@ -17,33 +17,35 @@ from studio_runtime.resource_locks import atomic_write_json
 
 # Descriptions refer to Studio features; the download manifests own names, paths and sizes.
 USES = {
-    "edit": "Modifica immagini di riferimento per pose e varianti dello stesso personaggio.",
-    "edit_lora": "Riduce i passaggi necessari per generare pose e varianti con Qwen Edit.",
-    "concept": "Genera sprite, icone e ambienti a partire da una descrizione.",
-    "concept_lora": "Accelera la generazione da testo con Qwen Image.",
-    "qwen_te": "Interpreta le istruzioni per la generazione e la modifica con Qwen.",
-    "qwen_vae": "Converte i risultati di Qwen in immagini e codifica le immagini di riferimento.",
-    "birefnet": "Rimuove lo sfondo da sprite e fotogrammi per ottenere immagini trasparenti.",
-    "flux_klein": "Genera variazioni rapide delle immagini con FLUX.2 Klein.",
-    "flux_te": "Interpreta le istruzioni testuali per FLUX.2 Klein.",
-    "flux_vae": "Codifica e decodifica le immagini nel flusso FLUX.2 Klein.",
-    "wan_hi": "Imposta il movimento nella prima fase delle animazioni Wan.",
-    "wan_lo": "Rifinisce i fotogrammi nella seconda fase delle animazioni Wan.",
-    "wan_lora": "Accelera la fase indicata del processo di animazione Wan.",
-    "wan_te": "Codifica le descrizioni del movimento per Wan.",
-    "wan_vae": "Converte i risultati di Wan in fotogrammi per sprite animati e VFX.",
-    "wan_fun": "Guida il movimento delle animazioni Wan con un video di controllo.",
-    "qwen_depth_control": "Guida la composizione di Qwen con una mappa di profondità.",
-    "h3_audio_vae": "Decodifica l’audio stereo sincronizzato dei video MiniMax H3.",
-    "h3_video_vae": "Codifica e decodifica i fotogrammi dei video MiniMax H3.",
-    "h3_turbo_8step": "Accelera la generazione dei video MiniMax H3.",
-    "h3_qwen3vl_nvfp4": "Codifica testo e immagini di riferimento per MiniMax H3.",
-    "h3_fl2va_int8": "Genera video e audio sincronizzato per le animazioni MiniMax H3.",
+    "edit": "Edits reference images to create poses and variations of the same character.",
+    "edit_lora": "Reduces the number of steps needed to generate poses and variations with Qwen Edit.",
+    "concept": "Generates sprites, icons and environments from a text description.",
+    "concept_lora": "Speeds up text-to-image generation with Qwen Image.",
+    "qwen_te": "Encodes prompts for Qwen image generation and editing.",
+    "qwen_vae": "Decodes Qwen outputs into images and encodes reference images.",
+    "birefnet": "Removes backgrounds from sprites and animation frames.",
+    "flux_klein": "Generates image variations with FLUX.2 Klein.",
+    "flux_tiny_encoder": "Encodes reference images for FLUX.2 Klein. Install both TAEF2 files for the tiny VAE option.",
+    "flux_tiny_decoder": "Decodes FLUX.2 Klein latents into images. Install both TAEF2 files for the tiny VAE option.",
+    "flux_te": "Encodes text prompts for FLUX.2 Klein.",
+    "flux_vae": "Encodes and decodes images for FLUX.2 Klein.",
+    "wan_hi": "Establishes motion in the first stage of Wan animation.",
+    "wan_lo": "Refines frames in the second stage of Wan animation.",
+    "wan_lora": "Accelerates the specified stage of Wan animation.",
+    "wan_te": "Encodes motion descriptions for Wan.",
+    "wan_vae": "Decodes Wan output into animation and VFX frames.",
+    "wan_fun": "Guides Wan motion using a control video.",
+    "qwen_depth_control": "Guides Qwen image composition using a depth map.",
+    "h3_audio_vae": "Decodes synchronized stereo audio for MiniMax H3 videos.",
+    "h3_video_vae": "Encodes and decodes MiniMax H3 video frames.",
+    "h3_turbo_8step": "Speeds up MiniMax H3 video generation.",
+    "h3_qwen3vl_nvfp4": "Encodes prompts and reference images for MiniMax H3.",
+    "h3_fl2va_int8": "Generates synchronized video and audio for MiniMax H3 animations.",
 }
 AUDIO_USES = {
-    "sfx": "Genera effetti sonori a partire da un testo in Audio Studio.",
-    "tts": "Sintetizza voci e battute dei personaggi in Audio Studio.",
-    "music": "Genera musica e loop di sottofondo in Audio Studio.",
+    "sfx": "Generates sound effects from text in Audio Studio.",
+    "tts": "Synthesizes voices and character dialogue in Audio Studio.",
+    "music": "Generates music and background loops in Audio Studio.",
 }
 
 
@@ -57,19 +59,19 @@ def file_size(path):
 def snapshot_files(info):
     revision = info["sha"]
     if not re.fullmatch(r"[a-fA-F0-9]{40,64}", revision):
-        raise ValueError("Revisione del modello non valida.")
+        raise ValueError("Invalid model revision.")
     files = {}
     for entry in info["siblings"]:
         name, size = entry["rfilename"], entry["size"]
         if (PureWindowsPath(name).drive or "\\" in name or ":" in name or
                 any(part in {"", ".", "..", ".cache", ".studio-installing"} or PureWindowsPath(part).is_reserved()
                     or part.endswith((" ", ".")) for part in name.split("/"))):
-            raise ValueError("Percorso non valido nel catalogo remoto.")
+            raise ValueError("Invalid path in the remote catalog.")
         if not isinstance(size, int) or size < 0:
-            raise ValueError("Dimensione del file non disponibile.")
+            raise ValueError("File size unavailable.")
         files[name] = size
     if not files:
-        raise ValueError("Catalogo remoto vuoto.")
+        raise ValueError("The remote catalog is empty.")
     return {"revision": revision, "files": files}
 
 
@@ -104,9 +106,11 @@ class ModelLibrary:
             actual = file_size(dest)
             partial = file_size(dest.with_name(dest.name + ".studio-part"))
             status = "available" if actual == expected else "partial" if actual or partial else "missing"
-            group = "Video" if key.startswith(("wan_", "h3_")) else "Immagini"
+            group = "Video" if key.startswith(("wan_", "h3_")) else "Images"
             usage_key = max((k for k in USES if key == k or key.startswith(k + "_")), key=len, default="")
-            rows.append(dict(id=key, name=item["name"], group=group, usage=USES.get(usage_key, item["name"]),
+            source = item.get("source") or item["url"].split("/resolve/")[0].split("/releases/download/")[0]
+            rows.append(dict(id=key, source=source, name=item["name"], group=group,
+                             reviewed_license=item.get("reviewed_license"), usage=USES.get(usage_key, item["name"]),
                              expected=expected, local=actual + partial, status=status, path=str(dest)))
         for key, spec in MODEL_SPECS.items():
             folder = self.audio_dir / spec["subdir"]
@@ -120,6 +124,7 @@ class ModelLibrary:
                 complete = all((folder / p).is_file() and file_size(folder / p) == size for p, size in files.items())
                 status = "available" if complete and not (folder / ".studio-installing").exists() else "partial" if local else "missing"
             rows.append(dict(id=key, name=spec["repo_id"].split("/")[-1], group="Audio",
+                             source=f"https://huggingface.co/{spec['repo_id']}",
                              usage=AUDIO_USES[spec["target"]], license=spec["license_note"],
                              expected=expected, local=local, status=status, path=str(folder)))
         return rows
@@ -154,7 +159,7 @@ class ModelLibrary:
         suffix = "." + revision if revision else ""
         part = dest.with_name(dest.name + suffix + ".studio-part")
         if part.is_symlink() or dest.is_symlink():
-            raise ValueError("La destinazione è un collegamento simbolico.")
+            raise ValueError("The destination is a symbolic link.")
         offset = file_size(part)
         headers = self.headers(url)
         if 0 < offset < expected:
@@ -163,11 +168,11 @@ class ModelLibrary:
             response.raise_for_status()
             if response.status == 206:
                 if headers.get("Range") is None or response.headers.get("Content-Range") != f"bytes {offset}-{expected - 1}/{expected}":
-                    raise ValueError("Intervallo di ripresa non valido.")
+                    raise ValueError("Invalid byte range for resumed download.")
             elif response.status == 200:
                 offset = 0
             else:
-                raise ValueError("Risposta di download inattesa.")
+                raise ValueError("Unexpected download response.")
             reusable = file_size(part) if not offset else 0
             if shutil.disk_usage(dest.parent).free + reusable < expected - offset:
                 raise OSError(28, "Disk full")
@@ -176,12 +181,12 @@ class ModelLibrary:
             with part.open("ab" if offset else "wb") as stream:
                 async for chunk in response.content.iter_chunked(512 * 1024):
                     if written + len(chunk) > expected:
-                        raise ValueError("Il file supera la dimensione prevista.")
+                        raise ValueError("The file exceeds its expected size.")
                     await asyncio.to_thread(stream.write, chunk)
                     written += len(chunk)
                     job["bytes"] += len(chunk)
         if written != expected:
-            raise ValueError("Download incompleto. Riprova per riprenderlo.")
+            raise ValueError("Download incomplete. Retry to resume.")
         part.replace(dest)
 
     def start(self, key):
@@ -212,7 +217,7 @@ class ModelLibrary:
                     for name, size in manifest["files"].items():
                         dest = folder / name
                         if not dest.resolve().is_relative_to(folder.resolve()):
-                            raise ValueError("Destinazione esterna alla cartella del modello.")
+                            raise ValueError("Destination outside the model directory.")
                         url = f"https://huggingface.co/{spec['repo_id']}/resolve/{revision}/{quote(name)}"
                         await self.download_file(session, url, dest, size, job, revision)
                     marker.unlink(missing_ok=True)
@@ -230,13 +235,13 @@ class ModelLibrary:
     def error_message(exc):
         if isinstance(exc, aiohttp.ClientResponseError):
             if exc.status in (401, 403):
-                return "Accesso negato. Verifica la licenza, HF_TOKEN e i permessi di rete."
-            return f"Il server remoto ha risposto con HTTP {exc.status}."
+                return "Access denied. Check the license terms, HF_TOKEN and network permissions."
+            return f"The remote server returned HTTP {exc.status}."
         if isinstance(exc, OSError) and exc.errno == 28:
-            return "Spazio su disco insufficiente. Libera spazio e riprova."
+            return "Not enough disk space. Free up space and retry."
         if isinstance(exc, ValueError):
-            return "Metadati o dimensione del download non validi."
-        return "Impossibile completare l’operazione. Controlla rete, spazio libero e permessi."
+            return "Invalid metadata or download size."
+        return "Operation failed. Check your connection, available disk space and permissions."
 
     async def close(self):
         tasks = list(self.tasks.values())

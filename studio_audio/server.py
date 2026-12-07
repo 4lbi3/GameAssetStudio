@@ -155,7 +155,7 @@ AUDIO_ENGINES: dict[str, dict[str, Any]] = {
         "category": "music",
         "repo_id": "ACE-Step/Ace-Step1.5",
         "license_tier": "mit",
-        "license_note": "MIT License (ACE-Step 1.5 Music & Looping BGM)",
+        "license_note": "ACE-Step publishes the project under MIT. The specific downloaded checkpoint still needs license verification.",
         "gated": False,
         "sample_rate": 44100,
         "max_duration_s": 180.0,

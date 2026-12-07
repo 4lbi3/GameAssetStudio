@@ -260,7 +260,7 @@ def build_flux2klein_prompt(
         },
         "3": {
             "class_type": "VAELoader",
-            "inputs": {"vae_name": "flux2-vae.safetensors"},
+            "inputs": {"vae_name": os.environ.get("STUDIO_FLUX_VAE") or "flux2-vae.safetensors"},
         },
         "10": {
             "class_type": "CLIPTextEncode",

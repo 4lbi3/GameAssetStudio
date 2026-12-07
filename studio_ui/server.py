@@ -3903,7 +3903,7 @@ def build_app(state: StudioState) -> web.Application:
         if req.content_type != "application/json" or not hmac.compare_digest(
             req.cookies.get(HUMAN_SESSION_COOKIE, ""), HUMAN_SESSION_SECRET
         ):
-            raise web.HTTPForbidden(text="Apri la libreria modelli per continuare.")
+            raise web.HTTPForbidden(text="Open the model library to continue.")
         key, action = req.match_info["key"], req.match_info["action"]
         if action == "download" and (key in library.visual or key in MODEL_SPECS):
             library.start(key)

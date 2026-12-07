@@ -25,7 +25,5 @@ SOFTWARE.
 Third-Party Model & Dependency Notice:
 GameAssetStudio's source code is licensed under the MIT License above. Model weights
 downloaded via `scripts/download_models.py` or `studio_audio` are governed by their
-respective upstream licenses (Apache 2.0 / MIT for the core Qwen-Image, FLUX.2 [klein],
-Wan 2.2, BiRefNet, Qwen3-TTS, Chatterbox, and ACE-Step weights; Stability Community
-License for optional `stable-audio-open-small`; non-commercial research license for
-optional `TangoFlux`). See README.md for the per-model license table.
+respective publishers' terms. See the model license table in README.md and the
+version-specific software dependency inventory in docs/DEPENDENCY_LICENSES.md.

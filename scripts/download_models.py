@@ -164,10 +164,33 @@ DOWNLOADS: list[dict[str, Any]] = [
         "id": "flux_vae",
         "group": "flux",
         "presets": {"full"},
-        "name": "FLUX.2 VAE (Apache 2.0)",
+        "name": "FLUX.2 VAE (flux2-dev repack, license unverified)",
         "url": "https://huggingface.co/Comfy-Org/flux2-dev/resolve/main/split_files/vae/flux2-vae.safetensors",
         "rel_dest": "vae/flux2-vae.safetensors",
         "expected_bytes": 336213556,
+    },
+    # Optional compact FLUX.2 autoencoder. ComfyUI loads the pair as "taef2".
+    {
+        "id": "flux_tiny_encoder",
+        "group": "flux_tiny_vae",
+        "presets": set(),
+        "name": "FLUX.2 tiny image encoder (TAEF2, MIT)",
+        "reviewed_license": "MIT",
+        "source": "https://github.com/madebyollin/taesd/tree/fdbae2df989db95761f482efb8977e1182fb68d2",
+        "url": "https://raw.githubusercontent.com/madebyollin/taesd/fdbae2df989db95761f482efb8977e1182fb68d2/taef2_encoder.pth",
+        "rel_dest": "vae_approx/taef2_encoder.pth",
+        "expected_bytes": 2704692,
+    },
+    {
+        "id": "flux_tiny_decoder",
+        "group": "flux_tiny_vae",
+        "presets": set(),
+        "name": "FLUX.2 tiny image decoder (TAEF2, MIT)",
+        "reviewed_license": "MIT",
+        "source": "https://github.com/madebyollin/taesd/tree/fdbae2df989db95761f482efb8977e1182fb68d2",
+        "url": "https://raw.githubusercontent.com/madebyollin/taesd/fdbae2df989db95761f482efb8977e1182fb68d2/taef2_decoder.pth",
+        "rel_dest": "vae_approx/taef2_decoder.pth",
+        "expected_bytes": 2704756,
     },
     # --- Wan 2.2 14B FP8 Animation Suite (Apache 2.0) ---
     {
@@ -342,7 +365,7 @@ WORKFLOWS: list[dict[str, str]] = [
     },
 ]
 
-VALID_GROUPS = ("all", "core", "aa", "flux", "birefnet", "anim", "anim_nvfp4", "minimax_h3", "fast_q4", "fast_nvfp4", "control")
+VALID_GROUPS = ("all", "core", "aa", "flux", "flux_tiny_vae", "birefnet", "anim", "anim_nvfp4", "minimax_h3", "fast_q4", "fast_nvfp4", "control")
 VALID_PRESETS = ("starter", "blackwell", "anim", "minimax_h3", "full")
 
 
@@ -352,7 +375,7 @@ def select_items(preset: str | None, target: str | None) -> list[dict[str, Any]]
         return [it for it in DOWNLOADS if p in it["presets"]]
     t = (target or "starter").strip().lower()
     if t == "all":
-        return [it for it in DOWNLOADS if it["group"] not in ("control", "minimax_h3")]
+        return [it for it in DOWNLOADS if it["group"] not in ("control", "minimax_h3", "flux_tiny_vae")]
     return [it for it in DOWNLOADS if it["group"] == t]
 
 
@@ -441,7 +464,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--preset",
         choices=VALID_PRESETS,
         default=None,
-        help="Recommended bundle: starter (~37 GB), blackwell (~35 GB), anim (Wan 2.2 +35 GB), minimax_h3 (H3 + Stereo Audio +39 GB), full (Apache/MIT all).",
+        help="Recommended bundle: starter (~37 GB), blackwell (~35 GB), anim (Wan 2.2 +35 GB), minimax_h3 (H3 + Stereo Audio +39 GB), full (combined visual models).",
     )
     p.add_argument(
         "--target",
@@ -460,20 +483,25 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def format_size(size: int) -> str:
+    if size < 1024 ** 3:
+        return f"{size / 1024 ** 2:.2f} MiB"
+    return f"{size / 1024 ** 3:.2f} GiB"
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     preset = args.preset if (args.preset or not args.target) else None
     if preset is None and args.target is None:
         preset = "starter"
     items = select_items(preset or ("starter" if not args.target else None), args.target)
-    total_gb = sum(int(it["expected_bytes"]) for it in items) / (1024 ** 3)
+    total_bytes = sum(int(it["expected_bytes"]) for it in items)
     label = f"preset={preset or 'starter'}" if not args.target else f"target={args.target}"
-    print(f"Selected {len(items)} model files ({total_gb:.2f} GiB) [{label}]")
+    print(f"Selected {len(items)} model files ({format_size(total_bytes)}) [{label}]")
 
     if args.dry_run:
         for it in items:
-            gb = int(it["expected_bytes"]) / (1024 ** 3)
-            print(f"  - {it['rel_dest']} ({gb:.2f} GiB) [{it['group']}]")
+            print(f"  - {it['rel_dest']} ({format_size(it['expected_bytes'])}) [{it['group']}]")
         return 0
 
     for wf in WORKFLOWS:

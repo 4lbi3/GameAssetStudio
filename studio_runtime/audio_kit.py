@@ -68,7 +68,7 @@ ENGINE_LICENSE_TIERS: dict[str, dict[str, str]] = {
     },
     "ace_step_1_5": {
         "license_tier": "mit",
-        "license_note": "MIT License (ACE-Step 1.5 Music Foundation Model)",
+        "license_note": "ACE-Step publishes the project under MIT. The specific downloaded checkpoint still needs license verification.",
     },
     "procedural_music": {
         "license_tier": "cc0_procedural",

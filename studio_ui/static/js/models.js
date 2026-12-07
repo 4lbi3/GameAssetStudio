@@ -5,11 +5,11 @@ const cards = new Map();
 const pending = new Set();
 const messages = new Map();
 const labels = {
-  available: "Disponibile", missing: "Da scaricare", partial: "Incompleto",
-  unverified: "File presenti · da verificare", queued: "In coda",
-  downloading: "Download in corso", error: "Download interrotto"
+  available: "Available", missing: "Not installed", partial: "Incomplete",
+  unverified: "Files found · verification needed", queued: "Queued",
+  downloading: "Downloading", error: "Download interrupted"
 };
-const number = new Intl.NumberFormat("it-IT", {maximumFractionDigits: 2});
+const number = new Intl.NumberFormat("en-US", {maximumFractionDigits: 2});
 function size(bytes) {
   if (bytes < 1024) return number.format(bytes) + " B";
   if (bytes < 1024 ** 2) return number.format(bytes / 1024) + " KiB";
@@ -57,7 +57,7 @@ async function action(key, kind) {
     });
     if (!response.ok) {
       const problem = await response.json().catch(() => ({}));
-      throw new Error(problem.error || "Richiesta fallita. Ricarica la pagina e riprova.");
+      throw new Error(problem.error || "Request failed. Reload the page and try again.");
     }
   } catch (error) {
     messages.set(key, error.message);
@@ -77,14 +77,18 @@ function render() {
       card = byId("row").content.firstElementChild.cloneNode(true);
       card.querySelector("h2").textContent = model.name;
       card.querySelector(".usage").textContent = model.usage;
+      card.querySelector(".source").href = model.source;
       card.querySelector("code").textContent = model.path;
-      card.querySelector(".license").textContent = model.license || "";
+      const terms = model.reviewed_license ? model.reviewed_license + " license checked for this revision." : model.license;
+      card.querySelector(".license").textContent = terms || "";
+      card.querySelector(".license").hidden = !terms;
       card.querySelector(".download").onclick = () => action(key, "download");
       card.querySelector(".check").onclick = () => action(key, "size");
       byId("rows").appendChild(card);
       cards.set(key, card);
     }
     card.hidden = Boolean((byId("group").value && model.group !== byId("group").value) ||
+      (byId("license").value && !model.reviewed_license) ||
       !(model.name + " " + model.usage).toLocaleLowerCase().includes(query));
     if (!card.hidden) visible++;
     const job = jobs[key];
@@ -93,8 +97,8 @@ function render() {
     card.dataset.status = status;
     card.querySelector(".status").textContent = labels[status];
     const total = job?.total ?? model.expected;
-    card.querySelector(".size").textContent = total == null ? "Dimensione da verificare" : size(total) + " totali";
-    card.querySelector(".local").textContent = active ? size(job.bytes) + " completati" : size(model.local) + " su disco";
+    card.querySelector(".size").textContent = total == null ? "Size unknown" : size(total) + " total";
+    card.querySelector(".local").textContent = active ? size(job.bytes) + " downloaded" : size(model.local) + " on disk";
     const progress = card.querySelector("progress");
     progress.hidden = !active;
     progress.setAttribute("aria-label", "Download " + model.name);
@@ -108,15 +112,15 @@ function render() {
     const check = card.querySelector(".check");
     check.hidden = model.expected != null || active;
     check.disabled = pending.has(key) || checking.has(key);
-    check.textContent = checking.has(key) ? "Verifica in corso…" : "Verifica dimensione";
+    check.textContent = checking.has(key) ? "Checking…" : "Check size";
     const download = card.querySelector(".download");
     download.hidden = model.status === "available" || active;
     download.disabled = pending.has(key);
-    download.textContent = status === "error" || status === "partial" ? "Riprova" : "Scarica";
+    download.textContent = status === "error" || status === "partial" ? "Retry" : "Download";
   }
-  byId("summary").textContent = visible + " modelli · " + size(models.reduce((acc, m) => acc + m.local, 0)) + " su disco";
+  byId("summary").textContent = visible + " models · " + size(models.reduce((acc, m) => acc + m.local, 0)) + " on disk";
   inspectVisibleAudio();
-  byId("notice").textContent = visible ? "" : "Nessun modello corrisponde alla ricerca.";
+  byId("notice").textContent = visible ? "" : "No models match your search.";
 }
 
 let sequence = 0;
@@ -132,11 +136,12 @@ async function refresh() {
     jobs = data.jobs;
     render();
   } catch {
-    if (request === sequence) byId("notice").textContent = "Catalogo non raggiungibile. Nuovo tentativo in corso…";
+    if (request === sequence) byId("notice").textContent = "Catalog unavailable. Retrying…";
   } finally {
     if (request === sequence) timer = setTimeout(refresh, Object.values(jobs).some(j => ["downloading","queued"].includes(j.phase)) ? 750 : 5000);
   }
 }
 byId("group").onchange = render;
+byId("license").onchange = render;
 byId("search").oninput = render;
 refresh();
