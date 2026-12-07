@@ -2,11 +2,31 @@
 from __future__ import annotations
 
 import importlib
+import os
 from pathlib import Path
 from typing import Any
 
 import folder_paths
 import torch
+
+
+if os.environ.get("STUDIO_MANAGED_LAPTOP") == "1":
+    try:
+        import execution
+        import comfy.model_management as model_management
+        from aiohttp import web
+        from server import PromptServer
+        from . import laptop_memory
+
+        report = laptop_memory.install(execution, model_management, torch)
+
+        @PromptServer.instance.routes.get("/studio/laptop-memory/{prompt_id}")
+        async def memory_report(request):
+            return web.json_response(report(request.match_info["prompt_id"]))
+    except Exception as exc:
+        # ComfyUI normally skips a custom node that fails to import. A managed
+        # laptop backend must stop if it cannot apply its memory limit.
+        raise SystemExit(f"Studio laptop GPU initialization failed: {exc}") from exc
 
 
 def _parse_major_minor(ver_str: str) -> tuple[int, int]:

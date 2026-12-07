@@ -32,6 +32,12 @@ from PIL import Image, ImageDraw
 from scipy import ndimage
 
 
+STUDIO_ROOT = Path(__file__).resolve().parents[1]
+if str(STUDIO_ROOT) not in sys.path:
+    sys.path.insert(0, str(STUDIO_ROOT))
+from studio_runtime import laptop_models
+
+
 DEFAULT_URL = "http://127.0.0.1:8188"
 INTERIOR_BLACK_MAX = 8
 MIN_INTERIOR_HOLE_FRACTION = 0.015
@@ -250,18 +256,7 @@ def build_flux2klein_prompt(
     steps = 4 if mode == "fast" else 8
 
     graph: dict[str, dict] = {
-        "1": {
-            "class_type": "UNETLoader",
-            "inputs": {"unet_name": "flux-2-klein-4b.safetensors", "weight_dtype": "default"},
-        },
-        "2": {
-            "class_type": "CLIPLoader",
-            "inputs": {"clip_name": "qwen_3_4b.safetensors", "type": "flux2", "device": "default"},
-        },
-        "3": {
-            "class_type": "VAELoader",
-            "inputs": {"vae_name": os.environ.get("STUDIO_FLUX_VAE") or "flux2-vae.safetensors"},
-        },
+        **laptop_models.klein_loaders(),
         "10": {
             "class_type": "CLIPTextEncode",
             "inputs": {"clip": ["2", 0], "text": prompt_text},
@@ -290,7 +285,7 @@ def build_flux2klein_prompt(
             "inputs": {
                 "image": [load_id, 0],
                 "upscale_method": "nearest-exact",
-                "megapixels": 1.0,
+                "megapixels": 0.25 if laptop_models.active() else 1.0,
                 "resolution_steps": 1,
             },
         }

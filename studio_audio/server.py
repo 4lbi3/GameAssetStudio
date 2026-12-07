@@ -26,7 +26,7 @@ STUDIO_ROOT = Path(__file__).resolve().parent.parent
 if str(STUDIO_ROOT) not in sys.path:
     sys.path.insert(0, str(STUDIO_ROOT))
 
-from studio_runtime import audio_post  # noqa: E402
+from studio_runtime import laptop_models, audio_post  # noqa: E402
 
 AUDIO_PORT = int(os.environ.get("AUDIO_PORT", "8192"))
 AUDIO_MODELS_DIR = Path(os.environ.get("AUDIO_MODELS_DIR", "/workspace/models/audio")).resolve()
@@ -957,13 +957,17 @@ def build_audio_app(manager: AudioEngineManager | None = None) -> web.Applicatio
             res = await asyncio.to_thread(mgr.unload_sync)
         return web.json_response(res)
 
-    async def _dispatch_gen(req: web.Request, fn: Any) -> web.Response:
+    async def _dispatch_gen(req: web.Request, fn: Any, procedural: str) -> web.Response:
         try:
             body = await req.json()
         except Exception as exc:
             raise web.HTTPBadRequest(text=f"Invalid JSON: {exc}") from exc
         if not isinstance(body, dict):
             raise web.HTTPBadRequest(text="Request body must be a JSON object")
+        if laptop_models.active():
+            if body.get("engine") and body["engine"] != procedural:
+                raise web.HTTPBadRequest(text="The laptop profile uses the built-in procedural audio engines.")
+            body["engine"] = procedural
         try:
             async with mgr.lock:
                 res = await asyncio.shield(asyncio.to_thread(fn, body))
@@ -977,15 +981,15 @@ def build_audio_app(manager: AudioEngineManager | None = None) -> web.Applicatio
 
     @routes.post("/generate/sfx")
     async def api_generate_sfx(req: web.Request) -> web.Response:
-        return await _dispatch_gen(req, mgr._generate_sfx_sync)
+        return await _dispatch_gen(req, mgr._generate_sfx_sync, "procedural_synth")
 
     @routes.post("/generate/tts")
     async def api_generate_tts(req: web.Request) -> web.Response:
-        return await _dispatch_gen(req, mgr._generate_tts_sync)
+        return await _dispatch_gen(req, mgr._generate_tts_sync, "procedural_vo")
 
     @routes.post("/generate/music")
     async def api_generate_music(req: web.Request) -> web.Response:
-        return await _dispatch_gen(req, mgr._generate_music_sync)
+        return await _dispatch_gen(req, mgr._generate_music_sync, "procedural_music")
 
     app = web.Application(middlewares=[_origin_csrf_middleware])
     app.add_routes(routes)

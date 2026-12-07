@@ -43,7 +43,7 @@ STUDIO_ROOT = Path(__file__).resolve().parent.parent
 if str(STUDIO_ROOT) not in sys.path:
     sys.path.insert(0, str(STUDIO_ROOT))
 
-from studio_runtime import gpu_caps, video_workflow_adapters  # noqa: E402
+from studio_runtime import laptop_models, gpu_caps, video_workflow_adapters  # noqa: E402
 
 DEFAULT_URL = os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188")
 CONTAINER_NAME = "game-asset-studio"
@@ -777,15 +777,7 @@ def build_flux2_fast_prompt(
 ) -> dict:
     """Fast multi-reference generation via FLUX.2 [klein] 4B distilled."""
     graph: dict[str, dict] = {
-        "1": {
-            "class_type": "UNETLoader",
-            "inputs": {"unet_name": "flux-2-klein-4b.safetensors", "weight_dtype": "default"},
-        },
-        "2": {
-            "class_type": "CLIPLoader",
-            "inputs": {"clip_name": "qwen_3_4b.safetensors", "type": "flux2", "device": "default"},
-        },
-        "3": {"class_type": "VAELoader", "inputs": {"vae_name": os.environ.get("STUDIO_FLUX_VAE") or "flux2-vae.safetensors"}},
+        **laptop_models.klein_loaders(),
         "10": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["2", 0], "text": prompt_text}},
         "11": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["10", 0]}},
     }
@@ -807,7 +799,7 @@ def build_flux2_fast_prompt(
             "inputs": {
                 "image": [load_id, 0],
                 "upscale_method": "bicubic",
-                "megapixels": 1.0,
+                "megapixels": 0.25 if laptop_models.active() else 1.0,
                 "resolution_steps": 1,
             },
         }

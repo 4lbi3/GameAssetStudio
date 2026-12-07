@@ -1,0 +1,15 @@
+{
+  "profileName": "laptop_klein",
+  "description": "512 px Klein 4 stills for the 6 GB laptop profile",
+  "assetCategory": "character",
+  "mode": "fast",
+  "steps": 4,
+  "cfg": 1.0,
+  "width": 512,
+  "height": 512,
+  "cutout": "black_flood",
+  "anchor": "bottom-center",
+  "exportSize": 512,
+  "padMargin": 16,
+  "stylePrefix": "A single game sprite, complete silhouette, crisp edges, isolated against a uniform pure black background:"
+}

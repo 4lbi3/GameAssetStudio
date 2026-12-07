@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Cross-platform model & workflow downloader for GameAssetStudio (Windows / Linux / macOS).
 
-Uses Python standard library only (zero pip dependencies) with HTTP Range resume
-and byte-exact verification.
+The laptop preset uses the native Studio installer with SHA-256 verification.
+The upstream presets use the standard library with HTTP Range resume and size checks.
 
 Presets:
+  laptop    (~6.20 GiB): Klein 4 stills, reference edits and optional Real-ESRGAN upscaling.
   starter   (~37 GB) : RTX 30/40/50 12 GB+ VRAM starter pack (Qwen-2512 Q4_K_M + Qwen-Edit Q4_K_M +
                        8-step/4-step Lightning LoRAs + Qwen TE/VAE + BiRefNet RGBA cutout).
   blackwell (~35 GB) : RTX 50-series native FP4 pack (Qwen-2512 NVFP4 + Qwen-Edit NVFP4 +
@@ -369,7 +370,7 @@ WORKFLOWS: list[dict[str, str]] = [
 ]
 
 VALID_GROUPS = ("all", "core", "aa", "flux", "flux_tiny_vae", "birefnet", "anim", "anim_nvfp4", "minimax_h3", "fast_q4", "fast_nvfp4", "control")
-VALID_PRESETS = ("starter", "blackwell", "anim", "minimax_h3", "full")
+VALID_PRESETS = ("laptop", "starter", "blackwell", "anim", "minimax_h3", "full")
 
 
 def select_items(preset: str | None, target: str | None) -> list[dict[str, Any]]:
@@ -467,7 +468,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--preset",
         choices=VALID_PRESETS,
         default=None,
-        help="Recommended bundle: starter (~37 GB), blackwell (~35 GB), anim (Wan 2.2 +35 GB), minimax_h3 (H3 + Stereo Audio +39 GB), full (combined visual models).",
+        help="Native default: laptop (Klein 4 + optional ESRGAN). Upstream bundles: starter (~37 GB), blackwell (~35 GB), anim (Wan 2.2 +35 GB), minimax_h3 (H3 + Stereo Audio +39 GB), full (combined visual models).",
     )
     p.add_argument(
         "--target",
@@ -492,8 +493,42 @@ def format_size(size: int) -> str:
     return f"{size / 1024 ** 3:.2f} GiB"
 
 
+def download_laptop(args):
+    if args.in_docker:
+        raise SystemExit("The laptop preset uses the native models directory.")
+    if str(ROOT_DIR) not in sys.path:
+        sys.path.insert(0, str(ROOT_DIR))
+    from studio_runtime.laptop_models import FILES
+
+    total = sum(spec.get("expected_bytes") or spec["estimated_bytes"] for spec in FILES.values())
+    print(f"Selected {len(FILES)} model files (about {format_size(total)}) [preset=laptop]")
+    for spec in FILES.values():
+        size = spec.get("expected_bytes") or spec["estimated_bytes"]
+        estimate = " estimated" if "estimated_bytes" in spec else ""
+        print(f"  {spec['rel_dest']} ({format_size(size)}{estimate})")
+    if args.dry_run:
+        return 0
+    import asyncio
+    from studio_ui.laptop_library import LaptopLibrary
+
+    async def install():
+        library = LaptopLibrary(args.models_dir, args.models_dir / "audio")
+        for key in FILES:
+            library.start(key)
+            await library.tasks[key]
+            if library.jobs[key]["phase"] != "complete":
+                print(f"{key}: {library.jobs[key]['error']}", file=sys.stderr)
+                return 1
+            print(f"Verified {key}")
+        return 0
+
+    return asyncio.run(install())
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.preset == "laptop" or (args.preset is None and args.target is None and not args.in_docker):
+        return download_laptop(args)
     preset = args.preset if (args.preset or not args.target) else None
     if preset is None and args.target is None:
         preset = "starter"

@@ -797,6 +797,7 @@ function renderProfilesList(profiles, preferFile = null) {
     el.innerHTML = (id === "npProfile" || id === "epProfile" ? `<option value="">(None / Default)</option>${opts}` : opts);
     if (preferFile && state.profiles.some(p => p.file === preferFile)) el.value = preferFile;
     else if (prev && [...el.options].some(o => o.value === prev)) el.value = prev;
+    else if (id === "profileSel" && state.laptopProfile && state.profiles.some(p => p.file === "laptop_klein.json")) el.value = "laptop_klein.json";
     else if (id === "profileSel" && state.profiles.some(p => p.file === "hd2d_monster_sprite.json")) el.value = "hd2d_monster_sprite.json";
   });
   const activeProj = getActiveProject();
@@ -1454,6 +1455,18 @@ function connectWs() {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "snapshot") {
       const s = msg.data || {};
+      if (s.capabilities?.laptop_profile && !state.laptopProfile) {
+        state.laptopProfile = true;
+        _setStillsTier("fast", 1);
+        for (const id of ["audioEngineSel", "audioVoEngineSel", "avEngineSel", "audioMusicEngineSel"]) {
+          const select = document.getElementById(id);
+          if (!select) continue;
+          for (const option of select.options) {
+            option.disabled = !option.value.startsWith("procedural_");
+            if (!option.disabled) select.value = option.value;
+          }
+        }
+      }
       const modDirty = typeof window._isModProDraftDirty === "function" && window._isModProDraftDirty();
       const scDirty = typeof window._isSceneDraftDirty === "function" && window._isSceneDraftDirty();
       const uilDirty = typeof window._isUiLayoutDraftDirty === "function" && window._isUiLayoutDraftDirty();
@@ -1854,7 +1867,7 @@ function _setStillsTier(tier, defaultBatch) {
 document.getElementById("tierPbr").onclick = () => _setStillsTier("pbr20", 4);
 document.getElementById("tierLight").onclick = () => _setStillsTier("lightning8", 2);
 if (document.getElementById("tierFast")) {
-  document.getElementById("tierFast").onclick = () => _setStillsTier("fast", 8);
+  document.getElementById("tierFast").onclick = () => _setStillsTier("fast", state.laptopProfile ? 1 : 8);
 }
 document.getElementById("sampleBtn").onclick = () => {
   document.getElementById("promptsInput").value = state.activeCategory === "items"

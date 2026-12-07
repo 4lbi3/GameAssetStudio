@@ -290,6 +290,8 @@ def create_session(model_path: Path = DEFAULT_MODEL) -> ort.InferenceSession:
     if not model_path.is_file():
         raise FileNotFoundError(f"BiRefNet ONNX model missing: {model_path}")
     _register_nvidia_dlls()
+    if os.environ.get("STUDIO_GPU_PROFILE") == "laptop-6gb":
+        return ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
     avail = set(ort.get_available_providers())
     preferred: list[Any] = []
     if "CUDAExecutionProvider" in avail:

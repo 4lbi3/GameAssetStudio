@@ -71,11 +71,15 @@ def main():
                         help="Python executable with ComfyUI dependencies (default: COMFYUI_PYTHON)")
     parser.add_argument("--comfy-cpu", action="store_true", help="Run the managed ComfyUI backend on CPU")
     parser.add_argument("--no-browser", action="store_true", help="Print the model library URL without opening a browser")
+    parser.add_argument("--profile", choices=("laptop-6gb", "upstream"), default="laptop-6gb",
+                        help="Native model catalog and GPU memory policy (default: laptop-6gb)")
     args = parser.parse_args()
     if (args.comfy_python or args.comfy_cpu) and not args.comfy_dir:
         parser.error("ComfyUI options require a checkout via --comfy-dir or COMFYUI_DIR")
 
     env = os.environ.copy()
+    env["STUDIO_GPU_PROFILE"] = args.profile
+    laptop = args.profile == "laptop-6gb"
     studio_port = int(env.get("STUDIO_PORT", "8190"))
     audio_port = int(env.get("AUDIO_PORT", "8192"))
     if studio_port == audio_port or not all(0 < port <= 65535 for port in (studio_port, audio_port)):
@@ -87,6 +91,7 @@ def main():
     env["STUDIO_NATIVE"] = "1"
     env["STUDIO_OPEN_MODEL_LIBRARY"] = "0" if args.no_browser else "1"
 
+    env["STUDIO_MANAGED_COMFY"] = "1" if args.comfy_dir else "0"
     services = []
     if args.comfy_dir:
         comfy = args.comfy_dir.resolve()
@@ -96,9 +101,13 @@ def main():
             parser.error("Local ComfyUI requires port 8188")
         env["COMFYUI_URL"] = "http://127.0.0.1:8188"
         interpreter = str(args.comfy_python.absolute()) if args.comfy_python else sys.executable
+        memory_flags = ["--cpu"] if args.comfy_cpu else ["--novram" if laptop else "--lowvram"]
+        if laptop:
+            memory_flags += ["--cpu-vae", "--cache-none", "--disable-smart-memory", "--reserve-vram", "1",
+                             "--disable-cuda-malloc", "--disable-async-offload", "--preview-method", "none"]
         services.append(("ComfyUI", comfy, [
             interpreter, "-u", "main.py", "--listen", "127.0.0.1", "--port", "8188",
-            "--cpu" if args.comfy_cpu else "--lowvram", "--models-directory", str(ROOT / "models"),
+            *memory_flags, "--models-directory", str(ROOT / "models"),
             "--input-directory", str(ROOT / "input"), "--output-directory", str(ROOT / "output"),
             "--extra-model-paths-config", str(ROOT / "scripts" / "studio_nodes.yaml"),
         ]))
@@ -126,7 +135,13 @@ def main():
         for name, cwd, command in services:
             if stopping:
                 return 0
-            children.append(subprocess.Popen(command, cwd=cwd, env=env, start_new_session=os.name != "nt"))
+            service_env = env.copy()
+            if laptop:
+                if name == "ComfyUI":
+                    service_env["STUDIO_MANAGED_LAPTOP"] = "1"
+                else:
+                    service_env.update(CUDA_VISIBLE_DEVICES="", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+            children.append(subprocess.Popen(command, cwd=cwd, env=service_env, start_new_session=os.name != "nt"))
         print(f"Model library: http://127.0.0.1:{studio_port}/models | Ctrl+C to stop", flush=True)
         while not stopping and (shell is None or shell.is_running()):
             for (name, _, _), proc in zip(services, children):

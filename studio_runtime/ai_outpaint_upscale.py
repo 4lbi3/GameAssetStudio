@@ -16,10 +16,11 @@ from PIL import Image, ImageFilter
 from scipy import ndimage
 
 try:
-    from studio_runtime import ai_inpaint, birefnet_cutout, projects, refinement, style_guide
+    from studio_runtime import ai_inpaint, birefnet_cutout, laptop_models, projects, refinement, style_guide
 except ImportError:
     import ai_inpaint  # type: ignore[no-redef]
     import birefnet_cutout  # type: ignore[no-redef]
+    import laptop_models  # type: ignore[no-redef]
     import projects  # type: ignore[no-redef]
     import refinement  # type: ignore[no-redef]
     import style_guide  # type: ignore[no-redef]
@@ -43,7 +44,11 @@ def inspect_upscale_capabilities(models_dir: Path) -> dict[str, Any]:
     """Report supported pixel, algorithmic, and local ComfyUI Qwen/ESRGAN upscale capabilities honestly."""
     upscale_dir = models_dir / "upscale_models"
     esrgan_files: list[str] = []
-    if upscale_dir.is_dir():
+    if laptop_models.active():
+        selected = models_dir / laptop_models.FILES["realesr_anime"]["rel_dest"]
+        if selected.is_file():
+            esrgan_files.append(selected.name)
+    elif upscale_dir.is_dir():
         esrgan_files = sorted(
             p.name for p in upscale_dir.iterdir()
             if p.is_file() and p.suffix.lower() in (".pth", ".safetensors", ".pt")

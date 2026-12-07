@@ -1,12 +1,21 @@
 param(
-    [ValidateSet("starter", "blackwell", "all", "core", "aa", "flux", "birefnet", "anim", "anim_nvfp4", "fast_q4", "fast_nvfp4", "control")]
-    [string]$Target = "starter",
+    [ValidateSet("laptop", "starter", "blackwell", "all", "core", "aa", "flux", "birefnet", "anim", "anim_nvfp4", "fast_q4", "fast_nvfp4", "control")]
+    [string]$Target = "laptop",
     [switch]$InDocker,
     [string]$ContainerName = "game-asset-studio"
 )
 
 $ErrorActionPreference = "Stop"
 $RootDir = Split-Path -Parent $PSScriptRoot
+if ($InDocker -and -not $PSBoundParameters.ContainsKey("Target")) { $Target = "starter" }
+
+if ($Target -eq "laptop") {
+    if ($InDocker) { throw "The laptop preset uses the native models directory." }
+    $python = Join-Path $RootDir ".venv/Scripts/python.exe"
+    if (-not (Test-Path $python)) { $python = "python" }
+    & $python (Join-Path $PSScriptRoot "download_models.py") --preset laptop
+    exit $LASTEXITCODE
+}
 
 $Downloads = @(
     # --- Core fast Qwen-Image-Edit-2511 (Apache 2.0) ---

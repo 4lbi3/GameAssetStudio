@@ -83,17 +83,20 @@ function render() {
       card = byId("row").content.firstElementChild.cloneNode(true);
       card.querySelector("h2").textContent = model.name;
       card.querySelector(".usage").textContent = model.usage;
-      card.querySelector(".source").href = model.source;
-      card.querySelector("code").textContent = model.path;
-      card.querySelector(".game-use").textContent = gameUseNotes[model.game_asset_use] || gameUseNotes.unreviewed;
-      const terms = model.reviewed_license ? model.reviewed_license + " license checked for this revision." : model.license;
-      card.querySelector(".license").textContent = terms || "";
-      card.querySelector(".license").hidden = !terms;
       card.querySelector(".download").onclick = () => action(key, "download");
       card.querySelector(".check").onclick = () => action(key, "size");
       byId("rows").appendChild(card);
       cards.set(key, card);
     }
+    card.querySelector(".source").href = model.source;
+    card.querySelector("code").textContent = model.path;
+    card.querySelector(".game-use").textContent = gameUseNotes[model.game_asset_use] || gameUseNotes.unreviewed;
+    const terms = model.reviewed_license ? model.reviewed_license + " license checked for this revision." : model.license;
+    card.querySelector(".license").textContent = terms || "";
+    card.querySelector(".license").hidden = !terms;
+    const licenseLink = card.querySelector(".terms");
+    licenseLink.hidden = !model.terms;
+    if (model.terms) licenseLink.href = model.terms;
     card.hidden = Boolean((byId("group").value && model.group !== byId("group").value) ||
       (byId("license").value && byId("license").value !== (model.game_asset_use || "unreviewed")) ||
       !(model.name + " " + model.usage).toLocaleLowerCase().includes(query));
@@ -104,7 +107,7 @@ function render() {
     card.dataset.status = status;
     card.querySelector(".status").textContent = labels[status];
     const total = job?.total ?? model.expected;
-    card.querySelector(".size").textContent = total == null ? "Size unknown" : size(total) + " total";
+    card.querySelector(".size").textContent = total != null ? size(total) + " total" : model.estimate ? "About " + size(model.estimate) + " (estimate)" : "Size unknown";
     card.querySelector(".local").textContent = active ? size(job.bytes) + " downloaded" : size(model.local) + " on disk";
     const progress = card.querySelector("progress");
     progress.hidden = !active;
@@ -139,6 +142,9 @@ async function refresh() {
     if (!response.ok) throw new Error();
     const data = await response.json();
     if (request !== sequence) return;
+    const profileNote = byId("profile-note");
+    profileNote.hidden = data.profile !== "laptop-6gb";
+    profileNote.textContent = "Klein 4 stills need the denoiser, text encoder and both TAEF2 files. Real-ESRGAN can upscale an imported sprite on its own.";
     models = data.models;
     jobs = data.jobs;
     render();

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import shutil
@@ -49,6 +50,15 @@ AUDIO_USES = {
 }
 
 
+class CatalogError(ValueError):
+    pass
+
+
+def file_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def file_size(path):
     try:
         return path.stat().st_size if path.is_file() else 0
@@ -80,6 +90,7 @@ class ModelLibrary:
         self.models_dir = Path(models_dir)
         self.audio_dir = Path(audio_dir)
         self.visual = {item["id"]: item for item in DOWNLOADS}
+        self.audio = MODEL_SPECS
         self.manifests = {}
         self.metadata_locks = {key: asyncio.Lock() for key in MODEL_SPECS}
         self.jobs = {}
@@ -113,7 +124,7 @@ class ModelLibrary:
                              game_asset_use=item.get("game_asset_use", "unreviewed"),
                              reviewed_license=item.get("reviewed_license"), usage=USES.get(usage_key, item["name"]),
                              expected=expected, local=actual + partial, status=status, path=str(dest)))
-        for key, spec in MODEL_SPECS.items():
+        for key, spec in self.audio.items():
             folder = self.audio_dir / spec["subdir"]
             manifest = self.manifest(key)
             local = sum(file_size(p) for p in folder.rglob("*") if ".cache" not in p.relative_to(folder).parts)
@@ -153,15 +164,22 @@ class ModelLibrary:
             self.manifests[key] = manifest
             return manifest
 
-    async def download_file(self, session, url, dest, expected, job, revision=""):
-        if dest.is_file() and file_size(dest) == expected:
-            job["bytes"] += expected
-            return
-        dest.parent.mkdir(parents=True, exist_ok=True)
+    def can_check_size(self, key):
+        return key in self.audio
+
+    async def fetch_size(self, key, session):
+        manifest = await self.fetch_manifest(key, session)
+        return sum(manifest["files"].values())
+
+    async def download_file(self, session, url, dest, expected, job, revision="", sha256=None):
         suffix = "." + revision if revision else ""
         part = dest.with_name(dest.name + suffix + ".studio-part")
         if part.is_symlink() or dest.is_symlink():
             raise ValueError("The destination is a symbolic link.")
+        if dest.is_file() and file_size(dest) == expected and (not sha256 or await asyncio.to_thread(file_digest, dest) == sha256):
+            job["bytes"] += expected
+            return
+        dest.parent.mkdir(parents=True, exist_ok=True)
         offset = file_size(part)
         headers = self.headers(url)
         if 0 < offset < expected:
@@ -189,10 +207,13 @@ class ModelLibrary:
                     job["bytes"] += len(chunk)
         if written != expected:
             raise ValueError("Download incomplete. Retry to resume.")
+        if sha256 and await asyncio.to_thread(file_digest, part) != sha256:
+            part.unlink()
+            raise CatalogError("SHA-256 mismatch. The corrupt transfer was discarded. Retry the download.")
         part.replace(dest)
 
     def start(self, key):
-        if key not in self.visual and key not in MODEL_SPECS:
+        if key not in self.visual and key not in self.audio:
             raise KeyError(key)
         if key not in self.tasks:
             self.jobs[key] = {"phase": "queued", "bytes": 0, "total": None}
@@ -203,31 +224,34 @@ class ModelLibrary:
         try:
             async with self.transfer, self.session() as session:
                 job["phase"] = "downloading"
-                if key in self.visual:
-                    item = self.visual[key]
-                    job["total"] = item["expected_bytes"]
-                    await self.download_file(session, item["url"], self.models_dir / item["rel_dest"], job["total"], job)
-                else:
-                    spec = MODEL_SPECS[key]
-                    manifest = await self.fetch_manifest(key, session)
-                    revision = manifest["revision"]
-                    folder = self.audio_dir / spec["subdir"]
-                    folder.mkdir(parents=True, exist_ok=True)
-                    marker = folder / ".studio-installing"
-                    marker.touch()
-                    job["total"] = sum(manifest["files"].values())
-                    for name, size in manifest["files"].items():
-                        dest = folder / name
-                        if not dest.resolve().is_relative_to(folder.resolve()):
-                            raise ValueError("Destination outside the model directory.")
-                        url = f"https://huggingface.co/{spec['repo_id']}/resolve/{revision}/{quote(name)}"
-                        await self.download_file(session, url, dest, size, job, revision)
-                    marker.unlink(missing_ok=True)
+                await self.transfer_model(key, session, job)
                 job["phase"] = "complete"
         except (aiohttp.ClientError, OSError, ValueError, KeyError, TypeError) as exc:
             job.update(phase="error", error=self.error_message(exc))
         finally:
             self.tasks.pop(key, None)
+
+    async def transfer_model(self, key, session, job):
+        if key in self.visual:
+            item = self.visual[key]
+            job["total"] = item["expected_bytes"]
+            await self.download_file(session, item["url"], self.models_dir / item["rel_dest"], job["total"], job)
+        else:
+            spec = MODEL_SPECS[key]
+            manifest = await self.fetch_manifest(key, session)
+            revision = manifest["revision"]
+            folder = self.audio_dir / spec["subdir"]
+            folder.mkdir(parents=True, exist_ok=True)
+            marker = folder / ".studio-installing"
+            marker.touch()
+            job["total"] = sum(manifest["files"].values())
+            for name, size in manifest["files"].items():
+                dest = folder / name
+                if not dest.resolve().is_relative_to(folder.resolve()):
+                    raise ValueError("Destination outside the model directory.")
+                url = f"https://huggingface.co/{spec['repo_id']}/resolve/{revision}/{quote(name)}"
+                await self.download_file(session, url, dest, size, job, revision)
+            marker.unlink(missing_ok=True)
 
     @staticmethod
     def session():
@@ -235,6 +259,8 @@ class ModelLibrary:
 
     @staticmethod
     def error_message(exc):
+        if isinstance(exc, CatalogError):
+            return str(exc)
         if isinstance(exc, aiohttp.ClientResponseError):
             if exc.status in (401, 403):
                 return "Access denied. Check the license terms, HF_TOKEN and network permissions."

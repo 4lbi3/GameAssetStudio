@@ -36,7 +36,9 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 STUDIO_ROOT = Path(__file__).resolve().parent.parent
 if str(STUDIO_ROOT) not in sys.path:
     sys.path.insert(0, str(STUDIO_ROOT))
-from studio_ui.model_library import ModelLibrary, MODEL_SPECS
+from studio_ui.model_library import ModelLibrary
+from studio_ui.laptop_library import LaptopLibrary
+from studio_runtime import laptop_models
 from studio_runtime import (  # noqa: E402
     ai_inpaint,
     ai_outpaint_upscale,
@@ -88,6 +90,7 @@ SCHEMA_VERSION = 69
 
 def _studio_capabilities() -> dict[str, Any]:
     return {
+        "laptop_profile": laptop_models.active(),
         "max_cell_size": 512,
         "max_target_frames": 48,
         "serial_cutout_default": True,
@@ -709,7 +712,7 @@ def _check_models_status() -> dict[str, bool]:
         "q6_unet": (MODELS_DIR / "unet" / "qwen-image-2512-Q6_K.gguf").is_file(),
         "edit_q4_unet": (MODELS_DIR / "unet" / "qwen-image-edit-2511-Q4_K_M.gguf").is_file(),
         "edit_q6_unet": (MODELS_DIR / "unet" / "qwen-image-edit-2511-Q6_K.gguf").is_file(),
-        "flux_klein_unet": (MODELS_DIR / "diffusion_models" / "flux-2-klein-4b.safetensors").is_file(),
+        "flux_klein_unet": (MODELS_DIR / "diffusion_models" / (laptop_models.KLEIN if laptop_models.active() else "flux-2-klein-4b.safetensors")).is_file(),
         "nvfp4_hw_supported": gpu_caps.gpu_supports_nvfp4(),
         "qwen_te": (MODELS_DIR / "text_encoders" / "qwen_2.5_vl_7b_fp8_scaled.safetensors").is_file(),
         "qwen_vae": (MODELS_DIR / "vae" / "qwen_image_vae.safetensors").is_file(),
@@ -3885,7 +3888,8 @@ async def _origin_csrf_middleware(req: web.Request, handler: Any) -> web.StreamR
 def build_app(state: StudioState) -> web.Application:
     routes = web.RouteTableDef()
 
-    library = ModelLibrary(MODELS_DIR, Path(os.environ.get("AUDIO_MODELS_DIR", str(MODELS_DIR / "audio"))))
+    library_type = LaptopLibrary if laptop_models.active() else ModelLibrary
+    library = library_type(MODELS_DIR, Path(os.environ.get("AUDIO_MODELS_DIR", str(MODELS_DIR / "audio"))))
 
     @routes.get("/models")
     async def model_page(_req: web.Request) -> web.StreamResponse:
@@ -3896,7 +3900,7 @@ def build_app(state: StudioState) -> web.Application:
     @routes.get("/api/model-library")
     async def model_inventory(_req: web.Request) -> web.Response:
         rows = await asyncio.to_thread(library.inventory)
-        return web.json_response({"models": rows, "jobs": library.jobs}, headers={"Cache-Control": "no-store"})
+        return web.json_response({"models": rows, "jobs": library.jobs, "profile": "laptop-6gb" if laptop_models.active() else "upstream"}, headers={"Cache-Control": "no-store"})
 
     @routes.post("/api/model-library/{key}/{action}")
     async def model_action(req: web.Request) -> web.Response:
@@ -3905,14 +3909,14 @@ def build_app(state: StudioState) -> web.Application:
         ):
             raise web.HTTPForbidden(text="Open the model library to continue.")
         key, action = req.match_info["key"], req.match_info["action"]
-        if action == "download" and (key in library.visual or key in MODEL_SPECS):
+        if action == "download" and (key in library.visual or key in library.audio):
             library.start(key)
             return web.json_response({"ok": True}, status=202)
-        if action == "size" and key in MODEL_SPECS:
+        if action == "size" and library.can_check_size(key):
             try:
                 async with library.session() as session:
-                    manifest = await library.fetch_manifest(key, session)
-                return web.json_response({"bytes": sum(manifest["files"].values())})
+                    size = await library.fetch_size(key, session)
+                return web.json_response({"bytes": size})
             except (aiohttp.ClientError, OSError, ValueError, KeyError, TypeError) as exc:
                 return web.json_response({"error": library.error_message(exc)}, status=502)
         raise web.HTTPNotFound()
@@ -4134,7 +4138,7 @@ def build_app(state: StudioState) -> web.Application:
                 text=f"Batch has {len(items)} items (auto limit {MAX_BATCH_ITEMS_AUTO}). Pass confirmLargeBatch=true to confirm."
             )
 
-        prof_name = Path(str(body.get("profile") or "hd2d_monster_sprite.json")).name
+        prof_name = Path(str(body.get("profile") or ("laptop_klein.json" if laptop_models.active() else "hd2d_monster_sprite.json"))).name
         prof_path = _safe_profile_path(prof_name)
         if not prof_path.is_file():
             raise web.HTTPBadRequest(text=f"Profile not found: {prof_name}")
@@ -4143,8 +4147,13 @@ def build_app(state: StudioState) -> web.Application:
         except Exception as exc:
             raise web.HTTPBadRequest(text=f"Failed to parse profile {prof_name}: {exc}") from exc
 
-        tier = str(body.get("tier", "pbr20")).strip().lower()
+        tier = str(body.get("tier") or ("fast" if laptop_models.active() else "pbr20")).strip().lower()
         is_fast = (tier == "fast")
+        if is_fast and laptop_models.active() and os.environ.get("STUDIO_MANAGED_COMFY") == "1":
+            rows = await asyncio.to_thread(library.inventory)
+            missing = [row["name"] for row in rows if row["id"] != "realesr_anime" and row["status"] != "available"]
+            if missing:
+                raise web.HTTPPreconditionFailed(text="Install or verify these files in Model library: " + ", ".join(missing))
         no_lightning = (tier != "lightning8") and (not is_fast)
         steps = int(body.get("steps") or (4 if is_fast else (20 if no_lightning else 8)))
         cfg = float(body.get("cfg") if body.get("cfg") is not None else (1.0 if (is_fast or not no_lightning) else 3.5))
@@ -4164,7 +4173,9 @@ def build_app(state: StudioState) -> web.Application:
         easycache = max(0.0, min(0.5, float(raw_easycache if raw_easycache is not None else (0.15 if no_lightning else 0.0))))
         prof_w = int(body.get("width") or prof_data.get("width", 768))
         prof_h = int(body.get("height") or prof_data.get("height", 768))
-        if is_fast or ((not no_lightning) and max(prof_w, prof_h) <= 512):
+        if laptop_models.active():
+            default_bs = 1
+        elif is_fast or ((not no_lightning) and max(prof_w, prof_h) <= 512):
             default_bs = 8
         else:
             default_bs = 4
@@ -4402,8 +4413,6 @@ def build_app(state: StudioState) -> web.Application:
                     item_entry["easyCache"] = easycache
                     for r_idx, ref_path in enumerate(eff_refs[:3], start=1):
                         item_entry[f"ref{r_idx}"] = str(ref_path)
-            if is_fast and not (active_dir and bool(eff_refs)) and ref_matte_path is None:
-                item_entry["mode"] = "fast"
             if ref_matte_path is not None and ref_src_path is not None:
                 item_entry["mode"] = "style"
                 item_entry["heroRef"] = str(ref_src_path)
@@ -4421,6 +4430,8 @@ def build_app(state: StudioState) -> web.Application:
                 combined_refs = [ref_matte_path] + [r for r in eff_refs if Path(r).resolve() != ref_src_path.resolve()][:2]
                 for r_idx, r_path in enumerate(combined_refs[:3], start=1):
                     item_entry[f"ref{r_idx}"] = str(r_path)
+            if is_fast and (laptop_models.active() or (not (active_dir and eff_refs) and ref_matte_path is None)):
+                item_entry["mode"] = "fast"
             stills_list.append(item_entry)
 
         manifest: dict[str, Any] = {
