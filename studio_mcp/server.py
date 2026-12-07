@@ -223,12 +223,11 @@ TOOLS: list[dict[str, Any]] = [
                     ],
                     "description": "Prompts in `asset_name: visual description` format, either newline-separated text or list of lines.",
                 },
-                "profile": {"type": "string", "default": "hd2d_monster_sprite.json"},
+                "profile": {"type": "string", "description": "Visual profile filename. The server selects a default for its hardware profile."},
                 "tier": {
                     "type": "string",
                     "enum": ["pbr20", "lightning8", "fast"],
-                    "default": "pbr20",
-                    "description": "Generation quality/speed tier: pbr20 (NVFP4 20-step), lightning8 (8-step), or fast (FLUX.2 klein 4-step rapid scouting/icons).",
+                    "description": "Generation tier. The server selects a default when omitted. laptop-6gb uses fast (Klein 4).",
                 },
                 "job_name": {"type": "string", "default": "mcp_batch"},
                 "seed": {"type": "integer", "default": 9601},
@@ -592,7 +591,7 @@ TOOLS: list[dict[str, Any]] = [
                             "custom_pose_joints": {"type": "object"},
                             "custom_pose_keyframes": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "object"}},
                             "easy_cache": {"type": "number", "minimum": 0.0, "maximum": 0.5},
-                            "video_backend": {"type": "string", "enum": ["wan2.2", "minimax_h3", "ltx_video", "custom_workflow"]},
+                            "video_backend": {"type": "string", "enum": ["wan2.2", "wan2.2-5b", "minimax_h3", "ltx_video", "custom_workflow"]},
                             "video_workflow_id": {"type": "string"},
                             "custom_workflow": {"type": "object"},
                             "workflow_bindings": {"type": "object"},
@@ -619,7 +618,7 @@ TOOLS: list[dict[str, Any]] = [
                 "sage_attention": {"type": "string", "enum": ["auto", "sdpa", "cuda_fp16", "triton"], "default": "auto"},
                 "compile_backend": {"type": "string", "enum": ["none", "inductor", "cudagraphs"], "default": "none"},
                 "canonical_scale": {"type": "boolean"},
-                "video_backend": {"type": "string", "enum": ["wan2.2", "minimax_h3", "ltx_video", "custom_workflow"]},
+                "video_backend": {"type": "string", "enum": ["wan2.2", "wan2.2-5b", "minimax_h3", "ltx_video", "custom_workflow"]},
                 "video_workflow_id": {"type": "string"},
                 "custom_workflow": {"type": "object"},
                 "workflow_bindings": {"type": "object"},
@@ -1336,7 +1335,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "name": {"type": "string"},
                 "prompt": {"type": "string"},
-                "engine": {"type": "string", "enum": ["stable_audio_open_small", "tangoflux", "procedural_synth"], "default": "stable_audio_open_small"},
+                "engine": {"type": "string", "enum": ["stable_audio_open_small", "tangoflux", "procedural_synth"]},
                 "duration_s": {"type": "number", "default": 1.8},
                 "variants": {"type": "integer", "default": 3},
                 "dsp_preset": {"type": "string", "enum": ["none", "retro_16bit", "heavy_sub_punch", "reverb_hall", "monster_growl", "spectral_echo", "radio_comms", "arcade_announcer"], "default": "none"},
@@ -1372,7 +1371,7 @@ TOOLS: list[dict[str, Any]] = [
                         "required": ["name", "prompt"],
                     },
                 },
-                "engine": {"type": "string", "enum": ["stable_audio_open_small", "tangoflux", "procedural_synth"], "default": "stable_audio_open_small"},
+                "engine": {"type": "string", "enum": ["stable_audio_open_small", "tangoflux", "procedural_synth"]},
                 "variants": {"type": "integer", "default": 3},
                 "project_id": {"type": "string", "default": ""},
                 "generate_gpu": {"type": "boolean", "default": True},
@@ -1463,7 +1462,7 @@ TOOLS: list[dict[str, Any]] = [
                 "voice_id": {"type": "string"},
                 "character_id": {"type": "string", "default": ""},
                 "project_id": {"type": "string", "default": ""},
-                "engine": {"type": "string", "enum": ["qwen3_tts_voicedesign", "qwen3_tts_clone", "qwen3_tts_custom", "chatterbox", "chatterbox_turbo", "procedural_vo"], "default": "qwen3_tts_voicedesign"},
+                "engine": {"type": "string", "enum": ["qwen3_tts_lite", "qwen3_tts_voicedesign", "qwen3_tts_clone", "qwen3_tts_custom", "chatterbox", "chatterbox_turbo", "procedural_vo"], "default": "qwen3_tts_voicedesign"},
                 "voice_description": {"type": "string", "default": ""},
                 "speaker_preset": {"type": "string", "default": "Ryan"},
                 "language": {"type": "string", "default": "English"},
@@ -1498,7 +1497,7 @@ TOOLS: list[dict[str, Any]] = [
                 "name": {"type": "string"},
                 "text": {"type": "string"},
                 "voice_id": {"type": "string", "default": ""},
-                "engine": {"type": "string", "enum": ["qwen3_tts_voicedesign", "qwen3_tts_clone", "qwen3_tts_custom", "chatterbox", "chatterbox_turbo", "procedural_vo"], "default": "qwen3_tts_voicedesign"},
+                "engine": {"type": "string", "enum": ["qwen3_tts_lite", "qwen3_tts_voicedesign", "qwen3_tts_clone", "qwen3_tts_custom", "chatterbox", "chatterbox_turbo", "procedural_vo"]},
                 "emotion": {"type": "string", "default": "neutral"},
                 "delivery_style": {"type": "string", "default": ""},
                 "exaggeration": {"type": "number", "default": 0.5},
@@ -1542,7 +1541,7 @@ TOOLS: list[dict[str, Any]] = [
                     },
                 },
                 "voice_id": {"type": "string", "default": ""},
-                "engine": {"type": "string", "enum": ["qwen3_tts_voicedesign", "qwen3_tts_clone", "qwen3_tts_custom", "chatterbox", "chatterbox_turbo", "procedural_vo"], "default": "qwen3_tts_voicedesign"},
+                "engine": {"type": "string", "enum": ["qwen3_tts_lite", "qwen3_tts_voicedesign", "qwen3_tts_clone", "qwen3_tts_custom", "chatterbox", "chatterbox_turbo", "procedural_vo"]},
                 "variants": {"type": "integer", "default": 2},
                 "project_id": {"type": "string", "default": ""},
                 "generate_gpu": {"type": "boolean", "default": True},
@@ -1559,7 +1558,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "name": {"type": "string"},
                 "prompt": {"type": "string"},
-                "engine": {"type": "string", "enum": ["ace_step_1_5", "procedural_music"], "default": "ace_step_1_5"},
+                "engine": {"type": "string", "enum": ["ace_step_lite", "ace_step_1_5", "procedural_music"]},
                 "bpm": {"type": "integer", "default": 120},
                 "musical_key": {"type": "string", "default": "C minor"},
                 "duration_s": {"type": "number", "default": 16.0},
@@ -2704,13 +2703,14 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             prompts_text = str(raw_prompts).strip()
         payload: dict[str, Any] = {
             "promptsText": prompts_text,
-            "profile": str(args.get("profile") or "hd2d_monster_sprite.json"),
-            "tier": str(args.get("tier") or "pbr20"),
             "jobName": str(args.get("job_name") or "mcp_batch"),
             "seed": int(args.get("seed") if args.get("seed") is not None else 9601),
             "autoReroll": int(args.get("auto_reroll") if args.get("auto_reroll") is not None else 1),
             "confirmLargeBatch": bool(args.get("confirm_large_batch", False)),
         }
+        for field in ("profile", "tier"):
+            if args.get(field):
+                payload[field] = str(args[field])
         if args.get("batch_size") is not None:
             payload["batchSize"] = int(args["batch_size"])
         if args.get("project_id"):
@@ -3839,7 +3839,6 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         payload = {
             "name": str(args["name"]).strip(),
             "prompt": str(args["prompt"]).strip(),
-            "engine": str(args.get("engine") or "stable_audio_open_small").strip().lower(),
             "duration_s": float(args["duration_s"]) if args.get("duration_s") is not None else 1.8,
             "variants": int(args["variants"]) if args.get("variants") is not None else 3,
             "dsp_preset": str(args.get("dsp_preset") or "none").strip().lower(),
@@ -3847,6 +3846,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "seed": int(args["seed"]) if args.get("seed") is not None else 4201,
             "generate_gpu": bool(args.get("generate_gpu", True)),
         }
+        if args.get("engine"):
+            payload["engine"] = str(args["engine"]).strip().lower()
         if args.get("project_id"):
             payload["projectId"] = str(args["project_id"]).strip()
         return _http_json("/api/audio_kits/generate_sfx", method="POST", body=payload)
@@ -3855,10 +3856,11 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         payload = {
             "name": str(args["name"]).strip(),
             "cues": list(args.get("cues") or []),
-            "engine": str(args.get("engine") or "stable_audio_open_small").strip().lower(),
             "variants": int(args["variants"]) if args.get("variants") is not None else 3,
             "generate_gpu": bool(args.get("generate_gpu", True)),
         }
+        if args.get("engine"):
+            payload["engine"] = str(args["engine"]).strip().lower()
         if args.get("project_id"):
             payload["projectId"] = str(args["project_id"]).strip()
         return _http_json("/api/audio_kits/generate_sfx_batch", method="POST", body=payload)
@@ -3961,7 +3963,6 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 payload["dsp_preset"] = str(args["dsp_preset"]).strip().lower()
         else:
             payload.update({
-                "engine": str(args.get("engine") or "qwen3_tts_voicedesign").strip().lower(),
                 "emotion": str(args.get("emotion") or "neutral").strip().lower(),
                 "delivery_style": str(args.get("delivery_style") or "").strip(),
                 "exaggeration": float(args["exaggeration"]) if args.get("exaggeration") is not None else 0.5,
@@ -3971,6 +3972,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 "language": str(args.get("language") or "English").strip(),
                 "dsp_preset": str(args.get("dsp_preset") or "none").strip().lower(),
             })
+            if args.get("engine"):
+                payload["engine"] = str(args["engine"]).strip().lower()
         if args.get("project_id"):
             payload["projectId"] = str(args["project_id"]).strip()
         return _http_json("/api/audio_kits/generate_vo", method="POST", body=payload)
@@ -3987,8 +3990,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             payload["voiceId"] = str(args["voice_id"]).strip()
             if args.get("engine"):
                 payload["engine"] = str(args["engine"]).strip().lower()
-        else:
-            payload["engine"] = str(args.get("engine") or "qwen3_tts_voicedesign").strip().lower()
+        elif args.get("engine"):
+            payload["engine"] = str(args["engine"]).strip().lower()
         if args.get("project_id"):
             payload["projectId"] = str(args["project_id"]).strip()
         return _http_json("/api/audio_kits/generate_vo", method="POST", body=payload)
@@ -3997,7 +4000,6 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         payload = {
             "name": str(args["name"]).strip(),
             "prompt": str(args["prompt"]).strip(),
-            "engine": str(args.get("engine") or "ace_step_1_5").strip().lower(),
             "bpm": int(args["bpm"]) if args.get("bpm") is not None else 120,
             "musical_key": str(args.get("musical_key") or "C minor").strip(),
             "duration_s": float(args["duration_s"]) if args.get("duration_s") is not None else 16.0,
@@ -4010,6 +4012,8 @@ def _handle_tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "seed": int(args["seed"]) if args.get("seed") is not None else 4201,
             "generate_gpu": bool(args.get("generate_gpu", True)),
         }
+        if args.get("engine"):
+            payload["engine"] = str(args["engine"]).strip().lower()
         if args.get("project_id"):
             payload["projectId"] = str(args["project_id"]).strip()
         return _http_json("/api/audio_kits/generate_music", method="POST", body=payload)

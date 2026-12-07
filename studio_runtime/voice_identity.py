@@ -10,6 +10,8 @@ import shutil
 import time
 from typing import Any
 
+from studio_audio import qwen_lite
+
 try:
     from studio_runtime import audio_post, resource_locks
 except ImportError:
@@ -22,6 +24,7 @@ VALID_VOICE_ENGINES: tuple[str, ...] = (
     "qwen3_tts_voicedesign",
     "qwen3_tts_clone",
     "qwen3_tts_custom",
+    qwen_lite.ENGINE,
     "chatterbox",
     "chatterbox_turbo",
     "procedural_vo",
@@ -54,6 +57,7 @@ VOICE_ENGINE_LICENSE_TIERS: dict[str, dict[str, str]] = {
         "license_tier": "apache_2_0",
         "license_note": "Apache 2.0 (Qwen3-TTS 1.7B CustomVoice — commercial friendly)",
     },
+    qwen_lite.ENGINE: qwen_lite.LICENSE,
     "chatterbox": {
         "license_tier": "mit",
         "license_note": "MIT License (ResembleAI Chatterbox Exaggeration Control — commercial friendly)",
@@ -137,6 +141,13 @@ def save_voice_identity(
     eng = str(engine or "qwen3_tts_voicedesign").strip().lower()
     if eng not in VALID_VOICE_ENGINES:
         raise ValueError(f"Unsupported TTS engine: {engine!r}. Expected one of {VALID_VOICE_ENGINES}")
+    lite = eng == qwen_lite.ENGINE
+    speaker_preset = str(speaker_preset or "Ryan").strip()
+    language = str(language or "English").strip()
+    if lite:
+        if reference_wav_path or str(reference_text or "").strip():
+            raise ValueError("Qwen3-TTS Lite uses preset speakers and does not accept a voice anchor.")
+        speaker_preset, language = qwen_lite.preset_options(speaker_preset, language)
     dsp = str(default_dsp_preset or "none").strip().lower()
     if dsp not in audio_post.DSP_PRESETS:
         raise ValueError(f"Unsupported DSP preset: {default_dsp_preset!r}")
@@ -149,7 +160,7 @@ def save_voice_identity(
     vdir.mkdir(parents=True, exist_ok=True)
     existing = get_voice_identity(root, vid) or {}
 
-    ref_rel = str(existing.get("reference_wav_rel") or "")
+    ref_rel = "" if lite else str(existing.get("reference_wav_rel") or "")
     if reference_wav_path:
         src = Path(reference_wav_path).resolve()
         if not src.is_file():
@@ -172,19 +183,21 @@ def save_voice_identity(
         "engine": eng,
         "license_tier": lic["license_tier"],
         "license_note": lic["license_note"],
-        "voice_description": str(voice_description or "").strip(),
-        "speaker_preset": str(speaker_preset or "Ryan").strip(),
-        "language": str(language or "English").strip(),
-        "default_emotion": str(default_emotion or "neutral").strip().lower(),
-        "default_delivery_style": str(default_delivery_style or "").strip(),
-        "default_exaggeration": round(max(0.2, min(2.0, float(default_exaggeration))), 2),
-        "default_cfg_weight": round(max(0.2, min(1.0, float(default_cfg_weight))), 2),
+        "voice_description": "" if lite else str(voice_description or "").strip(),
+        "speaker_preset": speaker_preset,
+        "language": language,
+        "default_emotion": "neutral" if lite else str(default_emotion or "neutral").strip().lower(),
+        "default_delivery_style": "" if lite else str(default_delivery_style or "").strip(),
+        "default_exaggeration": 0.5 if lite else round(max(0.2, min(2.0, float(default_exaggeration))), 2),
+        "default_cfg_weight": 0.5 if lite else round(max(0.2, min(1.0, float(default_cfg_weight))), 2),
         "default_dsp_preset": dsp,
         "reference_wav_rel": ref_rel,
-        "reference_text": str(reference_text or existing.get("reference_text") or "").strip(),
+        "reference_text": "" if lite else str(reference_text or existing.get("reference_text") or "").strip(),
         "created_at": str(existing.get("created_at") or now),
         "updated_at": now,
     }
+    if lite:
+        record["model"] = dict(qwen_lite.PROVENANCE)
     with resource_locks.resource_lock(f"voice_identity:{vid}"):
         resource_locks.atomic_write_json(vdir / "voice_identity.json", record)
     return copy.deepcopy(record)
@@ -250,6 +263,8 @@ def lock_take_as_voice_anchor(
         existing = get_voice_identity(voices_root, voice_id)
         if existing is None:
             raise FileNotFoundError(f"Voice identity not found: {voice_id}")
+        if existing.get("engine") == qwen_lite.ENGINE:
+            raise ValueError("Qwen3-TTS Lite uses preset speakers and does not accept a voice anchor.")
         vdir = safe_voice_dir(voices_root, voice_id)
         dst = (vdir / "reference.wav").resolve()
         if src != dst:

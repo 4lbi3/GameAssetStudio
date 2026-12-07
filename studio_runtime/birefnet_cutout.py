@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
 import math
 import os
 import site
@@ -289,9 +290,24 @@ def resize_premultiplied_rgba(
 def create_session(model_path: Path = DEFAULT_MODEL) -> ort.InferenceSession:
     if not model_path.is_file():
         raise FileNotFoundError(f"BiRefNet ONNX model missing: {model_path}")
-    _register_nvidia_dlls()
     if os.environ.get("STUDIO_GPU_PROFILE") == "laptop-6gb":
-        return ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
+        try:
+            from studio_runtime.laptop_models import FILES
+        except ModuleNotFoundError as exc:
+            if exc.name != "studio_runtime":
+                raise
+            from laptop_models import FILES
+
+        approved = FILES["birefnet_lite"]
+        if model_path.name != Path(approved["rel_dest"]).name or model_path.stat().st_size != approved["expected_bytes"]:
+            raise ValueError("laptop-6gb requires the catalog BiRefNet Lite checkpoint")
+        with model_path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != approved["sha256"]:
+                raise ValueError("BiRefNet Lite SHA-256 mismatch. Verify it in the Studio Model Library.")
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = min(4, os.cpu_count() or 1)
+        return ort.InferenceSession(str(model_path), sess_options=options, providers=["CPUExecutionProvider"])
+    _register_nvidia_dlls()
     avail = set(ort.get_available_providers())
     preferred: list[Any] = []
     if "CUDAExecutionProvider" in avail:

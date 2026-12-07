@@ -849,7 +849,7 @@ document.getElementById("wbInpaintPreviewBtn").onclick = async () => {
   if (!prompt) { showToast("Describe what to change inside the mask", "err"); return; }
   if (!wbState.maskStrokes.length) { showToast("Paint at least one AI Mask Brush stroke first", "err"); return; }
   const statusEl = document.getElementById("wbInpaintStatus");
-  statusEl.textContent = "Running local Qwen-Image-Edit masked inpaint on GPU...";
+  statusEl.textContent = "Running local masked inpaint...";
   const payload = {
     target: wbState.target,
     prompt,
@@ -1931,7 +1931,7 @@ async function _stageWorkbenchPreviewResult(d, msgLabel) {
 document.getElementById("wbOutpaintPreviewBtn").onclick = async () => {
   if (!wbState.target) { showToast("Load an asset first", "err"); return; }
   const statusEl = document.getElementById("wbInpaintStatus");
-  statusEl.textContent = "Running local Qwen-Image-Edit AI Outpaint on GPU...";
+  statusEl.textContent = "Running local outpaint...";
   const payload = {
     target: wbState.target,
     expandTop: Number(document.getElementById("wbOutpaintTop").value || 0),

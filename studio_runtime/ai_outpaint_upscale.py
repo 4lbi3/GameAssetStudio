@@ -415,9 +415,12 @@ def stage_ai_outpaint(
     else:
         base_url = (comfy_url or ai_inpaint.DEFAULT_COMFY_URL).rstrip("/")
         ctx_im = _build_edge_extended_context(orig_im, l_px, t_px, r_px, b_px, transparent_sprite=is_sprite)
-        scale_down = min(1.0, float(MAX_COMFY_WORK_EDGE) / float(max(new_w, new_h)))
-        work_w = _round_mult16(int(round(new_w * scale_down)), lo=256)
-        work_h = _round_mult16(int(round(new_h * scale_down)), lo=256)
+        if laptop_models.active():
+            work_w, work_h = laptop_models.image_size(new_w, new_h)
+        else:
+            scale_down = min(1.0, float(MAX_COMFY_WORK_EDGE) / float(max(new_w, new_h)))
+            work_w = _round_mult16(int(round(new_w * scale_down)), lo=256)
+            work_h = _round_mult16(int(round(new_h * scale_down)), lo=256)
 
         work_rgb = ctx_im.convert("RGB").resize((work_w, work_h), Image.Resampling.LANCZOS)
         work_mask = Image.fromarray(hard_mask, "L").resize((work_w, work_h), Image.Resampling.NEAREST).convert("RGB")
@@ -443,7 +446,10 @@ def stage_ai_outpaint(
         full_neg = ", ".join(filter(None, [eff_neg, "hard border seam, visible frame box, collage split, distorted inner artwork"]))
 
         ai_inpaint._release_cached_birefnet()
-        if ai_inpaint._has_studio_batch_nodes(base_url):
+        if laptop_models.active():
+            graph = ai_inpaint.build_lite_reference_edit([up_rgb, up_msk], full_prompt, full_neg,
+                                                         seed, work_w, work_h, f"lite_outpaint_{tok}")
+        elif ai_inpaint._has_studio_batch_nodes(base_url):
             pos_rel, neg_rel = ai_inpaint._ensure_edit_cond_cached(
                 base_url, matte_bytes, up_rgb, full_prompt, full_neg,
             )
@@ -475,7 +481,7 @@ def stage_ai_outpaint(
         res = ai_inpaint._http_json(f"{base_url}/prompt", data={"prompt": graph, "client_id": uuid.uuid4().hex}, timeout=30)
         raw_out = ai_inpaint._wait_comfy_image(base_url, res["prompt_id"], timeout_s=240)
         if is_sprite:
-            if (ai_inpaint.MODELS_DIR / "birefnet" / "BiRefNet-general-epoch_244.onnx").is_file():
+            if not laptop_models.active() and laptop_models.birefnet_path(ai_inpaint.MODELS_DIR).is_file():
                 ai_inpaint._free_comfy_memory(base_url, unload_models=True)
             raw_out = ai_inpaint._extract_inpaint_alpha(raw_out, eff_prompt.lower())
             ro_arr = np.asarray(raw_out.convert("RGBA"), dtype=np.uint8)
@@ -510,8 +516,8 @@ def stage_ai_outpaint(
             rgb_mix = np.where(a_mix > 1e-4, np.clip(pm_mix / np.maximum(a_mix, 1e-4), 0.0, 255.0), 0.0)
             out_arr[:, :, :3] = np.clip(np.round(rgb_mix), 0, 255).astype(np.uint8)
             out_arr[:, :, 3] = np.clip(np.round(a_mix[:, :, 0] * 255.0), 0, 255).astype(np.uint8)
-    out_arr[t_px:t_px + orig_h, l_px:l_px + orig_w] = orig_arr
     out_arr[out_arr[:, :, 3] == 0, :3] = 0
+    out_arr[t_px:t_px + orig_h, l_px:l_px + orig_w] = orig_arr
     after_im = Image.fromarray(out_arr, "RGBA")
 
     inner_changed = int(np.any(out_arr[t_px:t_px + orig_h, l_px:l_px + orig_w] != orig_arr, axis=2).sum())
@@ -687,9 +693,12 @@ def _upscale_single_frame(
     orig_arr = np.asarray(orig_im, dtype=np.uint8)
     has_alpha = bool((orig_arr[:, :, 3] < 245).any())
 
-    scale_work = min(1.0, float(MAX_COMFY_WORK_EDGE) / float(max(nw, nh)))
-    ww = _round_mult16(int(round(nw * scale_work)), lo=256)
-    wh = _round_mult16(int(round(nh * scale_work)), lo=256)
+    if laptop_models.active():
+        ww, wh = laptop_models.image_size(nw, nh)
+    else:
+        scale_work = min(1.0, float(MAX_COMFY_WORK_EDGE) / float(max(nw, nh)))
+        ww = _round_mult16(int(round(nw * scale_work)), lo=256)
+        wh = _round_mult16(int(round(nh * scale_work)), lo=256)
 
     matte_work = Image.new("RGBA", (ww, wh), (*ai_inpaint.MATTE_RGB, 255))
     matte_work.alpha_composite(lanczos_im.resize((ww, wh), Image.Resampling.LANCZOS))
@@ -705,7 +714,9 @@ def _upscale_single_frame(
     )
     eff_neg = ", ".join(filter(None, [negative_prompt, "blurry, muddy textures, altered pose, changed silhouette, extra limbs, noise artifacts"]))
     ai_inpaint._release_cached_birefnet()
-    if ai_inpaint._has_studio_batch_nodes(base_url):
+    if laptop_models.active():
+        graph = ai_inpaint.build_lite_reference_edit([up_matte], eff_prompt, eff_neg, seed, ww, wh, f"lite_detail_{tok}")
+    elif ai_inpaint._has_studio_batch_nodes(base_url):
         pos_rel, neg_rel = ai_inpaint._ensure_edit_cond_cached(
             base_url, matte_bytes, up_matte, eff_prompt, eff_neg,
         )

@@ -26,6 +26,7 @@ STUDIO_ROOT = Path(__file__).resolve().parent.parent
 if str(STUDIO_ROOT) not in sys.path:
     sys.path.insert(0, str(STUDIO_ROOT))
 
+from studio_audio import ace_lite, qwen_lite  # noqa: E402
 from studio_runtime import laptop_models, audio_post  # noqa: E402
 
 AUDIO_PORT = int(os.environ.get("AUDIO_PORT", "8192"))
@@ -110,6 +111,21 @@ AUDIO_ENGINES: dict[str, dict[str, Any]] = {
         "vram_gb_est": 4.5,
         "local_subdir": "tts/qwen3-tts-1.7b-customvoice",
     },
+    qwen_lite.ENGINE: {
+        "id": qwen_lite.ENGINE,
+        "display_name": "Qwen3-TTS Lite (0.6B CPU)",
+        "category": "vo",
+        **qwen_lite.PROVENANCE,
+        **qwen_lite.LICENSE,
+        "gated": False,
+        "sample_rate": 24000,
+        "max_duration_s": 10.24,
+        "max_text_length": qwen_lite.MAX_TEXT_LENGTH,
+        "speakers": qwen_lite.SPEAKERS,
+        "languages": qwen_lite.LANGUAGES,
+        "vram_gb_est": 0.0,
+        "local_subdir": qwen_lite.SUBDIR,
+    },
     "chatterbox": {
         "id": "chatterbox",
         "display_name": "Chatterbox (Exaggeration)",
@@ -162,6 +178,18 @@ AUDIO_ENGINES: dict[str, dict[str, Any]] = {
         "vram_gb_est": 6.0,
         "local_subdir": "music/ace-step-1.5",
     },
+    ace_lite.ENGINE: {
+        "id": ace_lite.ENGINE,
+        "display_name": "ACE-Step Lite (2B Turbo CPU)",
+        "category": "music",
+        **ace_lite.PROVENANCE,
+        **ace_lite.LICENSE,
+        "gated": False,
+        "sample_rate": ace_lite.SAMPLE_RATE,
+        "max_duration_s": ace_lite.MAX_DURATION_SECONDS,
+        "vram_gb_est": 0.0,
+        "local_subdir": ace_lite.SUBDIR,
+    },
     "procedural_music": {
         "id": "procedural_music",
         "display_name": "Procedural Loop BGM (Built-in CC0)",
@@ -195,19 +223,22 @@ def _dir_has_weights(path: Path) -> bool:
 
 
 def _torch_cuda_stats() -> dict[str, Any]:
+    cpu_status = {"cuda_available": False, "vram_allocated_mb": 0.0, "vram_reserved_mb": 0.0}
+    if laptop_models.active():
+        return cpu_status
     try:
         import torch  # type: ignore  # noqa: PLC0415
 
         cuda_ok = bool(torch.cuda.is_available())
         if not cuda_ok:
-            return {"cuda_available": False, "vram_allocated_mb": 0.0, "vram_reserved_mb": 0.0}
+            return cpu_status
         return {
             "cuda_available": True,
             "vram_allocated_mb": round(torch.cuda.memory_allocated() / (1024 * 1024), 1),
             "vram_reserved_mb": round(torch.cuda.memory_reserved() / (1024 * 1024), 1),
         }
     except Exception:
-        return {"cuda_available": False, "vram_allocated_mb": 0.0, "vram_reserved_mb": 0.0}
+        return cpu_status
 
 
 def _rewrite_tags_for_qwen(text: str) -> tuple[str, list[str]]:
@@ -284,6 +315,10 @@ class AudioEngineManager:
             return False
         if engine_id in _PROCEDURAL_ENGINES:
             return True
+        if engine_id == qwen_lite.ENGINE:
+            return qwen_lite.runtime_available() and qwen_lite.SNAPSHOT.installed(self.models_dir / qwen_lite.SUBDIR)
+        if engine_id == ace_lite.ENGINE:
+            return ace_lite.installed(self.models_dir)
         subdir = str(spec.get("local_subdir") or "").strip()
         return _dir_has_weights(self.models_dir / subdir) if subdir else False
 
@@ -291,6 +326,8 @@ class AudioEngineManager:
         stats = _torch_cuda_stats()
         engines_out: dict[str, Any] = {}
         for eid, spec in AUDIO_ENGINES.items():
+            if laptop_models.active() and eid not in laptop_models.LITE_AUDIO_CATALOG:
+                continue
             engines_out[eid] = {
                 **spec,
                 "installed": self.engine_installed(eid),
@@ -339,9 +376,8 @@ class AudioEngineManager:
             gc.collect()
             gc.collect()
             try:
-                import torch  # type: ignore  # noqa: PLC0415
-
-                if torch.cuda.is_available():
+                torch = sys.modules.get("torch")
+                if not laptop_models.active() and torch is not None and torch.cuda.is_available():
                     torch.cuda.empty_cache()
                     torch.cuda.ipc_collect()
             except Exception:
@@ -427,6 +463,24 @@ class AudioEngineManager:
         return ("tangoflux", _LocalTangoFluxWrapper(vae, model), device)
 
     def _load_tts_sync(self, engine: str) -> Any:
+        if engine == qwen_lite.ENGINE:
+            weight_dir = self.models_dir / qwen_lite.SUBDIR
+            qwen_lite.SNAPSHOT.verify(weight_dir)
+            if not qwen_lite.runtime_available():
+                raise FileNotFoundError("Qwen3-TTS Lite requires qwen-tts 0.1.1 and Transformers 4.57.3 in the Audio Studio environment.")
+            from qwen_tts import Qwen3TTSModel  # type: ignore  # noqa: PLC0415
+
+            model = Qwen3TTSModel.from_pretrained(
+                str(weight_dir),
+                device_map="cpu",
+                dtype="auto",
+                attn_implementation="sdpa",
+                local_files_only=True,
+                use_safetensors=True,
+                trust_remote_code=False,
+            )
+            return ("qwen3_tts", engine, model)
+
         spec = AUDIO_ENGINES[engine]
         weight_dir = self.models_dir / spec["local_subdir"]
         if not _dir_has_weights(weight_dir):
@@ -621,9 +675,16 @@ class AudioEngineManager:
         text = str(params.get("text") or params.get("prompt") or "").strip()
         if not text:
             raise ValueError("text is required")
+        if engine == qwen_lite.ENGINE:
+            if len(text) > qwen_lite.MAX_TEXT_LENGTH:
+                raise ValueError(f"Qwen3-TTS Lite accepts up to {qwen_lite.MAX_TEXT_LENGTH} characters per line.")
+            if params.get("reference_wav_path") or params.get("reference_text"):
+                raise ValueError("Qwen3-TTS Lite uses preset speakers and does not accept a voice reference.")
         voice_desc = str(params.get("voice_description") or "").strip()
         speaker_preset = str(params.get("speaker_preset") or "Ryan").strip()
         language = str(params.get("language") or "English").strip()
+        if engine == qwen_lite.ENGINE:
+            speaker_preset, language = qwen_lite.preset_options(speaker_preset, language)
         emotion = str(params.get("emotion") or "neutral").strip().lower()
         delivery = str(params.get("delivery_style") or "").strip()
         exag = max(0.2, min(2.0, float(params.get("exaggeration") or 0.5)))
@@ -639,7 +700,7 @@ class AudioEngineManager:
         out_dir.mkdir(parents=True, exist_ok=True)
         base_name = _safe_name(str(params.get("base_name") or "vo"), "vo")
         auto_unload = bool(params.get("auto_unload", True))
-        allow_fallback = bool(params.get("allow_procedural_fallback", False))
+        allow_fallback = engine != qwen_lite.ENGINE and bool(params.get("allow_procedural_fallback", False))
 
         sr = int(spec["sample_rate"])
         used_engine = engine
@@ -670,7 +731,10 @@ class AudioEngineManager:
 
                         for idx in range(variants):
                             vseed = seed + idx
-                            torch.manual_seed(vseed)
+                            if engine == qwen_lite.ENGINE:
+                                torch.random.default_generator.manual_seed(vseed)
+                            else:
+                                torch.manual_seed(vseed)
                             if backend[0] == "qwen3_tts":
                                 q_eng, model = backend[1], backend[2]
                                 clean_txt, tags = _rewrite_tags_for_qwen(text)
@@ -683,6 +747,15 @@ class AudioEngineManager:
                                         ref_audio=ref_wav,
                                         ref_text=ref_text or clean_txt,
                                     )
+                                elif q_eng == qwen_lite.ENGINE:
+                                    wavs, out_sr = model.generate_custom_voice(
+                                        text=clean_txt,
+                                        language=language,
+                                        speaker=speaker_preset,
+                                        max_new_tokens=qwen_lite.MAX_CODEC_TOKENS,
+                                    )
+                                    if wavs[0].shape[0] >= int(out_sr * (qwen_lite.MAX_CODEC_TOKENS - 1) / 12.5):
+                                        raise ValueError("Qwen3-TTS Lite reached its speech budget. Split this line into shorter cues.")
                                 elif q_eng == "qwen3_tts_custom":
                                     wavs, out_sr = model.generate_custom_voice(
                                         text=clean_txt,
@@ -757,6 +830,7 @@ class AudioEngineManager:
             "sample_rate": sr,
             "files": files,
             "unloaded": self.active_model_name is None,
+            **(qwen_lite.PROVENANCE if used_engine == qwen_lite.ENGINE else {}),
         }
 
     def _generate_music_sync(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -784,6 +858,7 @@ class AudioEngineManager:
         sr = int(spec["sample_rate"])
         used_engine = engine
         files: list[dict[str, Any]] = []
+        model_provenance: dict[str, str] = {}
 
         with self._thread_lock:
             try:
@@ -806,6 +881,21 @@ class AudioEngineManager:
                             "raw_wav_path": str(wav_p),
                             "duration_s": round(arr.shape[0] / float(sr), 3),
                         })
+                elif engine == ace_lite.ENGINE:
+                    if not instrumental and not lyrics:
+                        raise ValueError("ACE-Step Lite requires lyrics for vocal music.")
+                    self.unload_sync()
+                    caption = f"{prompt}, {bpm} BPM, {musical_key}"
+                    if instrumental:
+                        caption += ", instrumental game soundtrack"
+                    files, runtime_sha256 = ace_lite.synthesize(self.models_dir, out_dir, base_name, {
+                        "caption": caption,
+                        "lyrics": "[Instrumental]" if instrumental else lyrics,
+                        "bpm": bpm,
+                        "keyscale": musical_key,
+                        "duration": duration_s,
+                    }, seed, variants)
+                    model_provenance = {**ace_lite.PROVENANCE, "runtime_sha256": runtime_sha256}
                 else:
                     try:
                         if self.active_model_name != engine:
@@ -899,6 +989,7 @@ class AudioEngineManager:
             "sample_rate": sr,
             "files": files,
             "unloaded": self.active_model_name is None,
+            **model_provenance,
         }
 
 
@@ -965,9 +1056,10 @@ def build_audio_app(manager: AudioEngineManager | None = None) -> web.Applicatio
         if not isinstance(body, dict):
             raise web.HTTPBadRequest(text="Request body must be a JSON object")
         if laptop_models.active():
-            if body.get("engine") and body["engine"] != procedural:
-                raise web.HTTPBadRequest(text="The laptop profile uses the built-in procedural audio engines.")
-            body["engine"] = procedural
+            engine = str(body.get("engine") or procedural).strip().lower()
+            if engine not in laptop_models.LITE_AUDIO_ENGINES[procedural]:
+                raise web.HTTPBadRequest(text="This audio engine is outside the laptop profile.")
+            body["engine"] = engine
         try:
             async with mgr.lock:
                 res = await asyncio.shield(asyncio.to_thread(fn, body))

@@ -11,7 +11,7 @@ import aiohttp
 
 from studio_runtime.laptop_models import FILES
 from studio_runtime.resource_locks import atomic_write_json
-from studio_ui.model_library import ModelLibrary, CatalogError, file_size
+from studio_ui.model_library import ModelLibrary, CatalogError, file_digest, file_size
 
 
 def reviewed_file(spec, info):
@@ -147,6 +147,29 @@ class LaptopLibrary(ModelLibrary):
                              game_asset_use="compatible" if digest else "unreviewed",
                              license=spec["license"] if digest else "Apache-2.0 expected. Check size to verify the publisher’s current release metadata."))
         return rows
+
+    def unverified_for_inference(self, keys):
+        """Rehash selected weights before inference rather than trusting file timestamps."""
+        missing = []
+        for key in sorted(keys):
+            spec = FILES[key]
+            path = self.models_dir / spec["rel_dest"]
+            state = self.state(key)
+            try:
+                identity = reviewed_file(spec, state.get("metadata")) if "repo" in spec else spec
+                before = path.stat()
+                if (before.st_size != identity["expected_bytes"] or
+                        state.get("verified") != [identity["sha256"], before.st_mtime_ns] or
+                        file_digest(path) != identity["sha256"]):
+                    missing.append(spec["name"])
+                    continue
+                after = path.stat()
+                if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                        after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                    missing.append(spec["name"])
+            except (OSError, ValueError):
+                missing.append(spec["name"])
+        return missing
 
     async def resolve(self, key, session):
         spec = FILES[key]

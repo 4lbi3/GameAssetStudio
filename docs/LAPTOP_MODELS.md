@@ -1,6 +1,6 @@
 # RTX 3060 Laptop model catalog
 
-The default native profile is `laptop-6gb`. Its five individual downloads support still-image generation, reference edits and standalone upscaling. Studio opens without weights. Procedural sound effects, voices and music, sprite import, editing and export work immediately. The optional upstream catalog is available with `--profile upstream`. Its files are listed with their precision and review status below.
+The default native profile is `laptop-6gb`. Its five core downloads support still-image generation, reference edits and standalone upscaling. Studio opens without weights. Procedural sound effects, voices and music, sprite import, editing and export work immediately. Additional Lite models and their validation are listed in the [Lite review](LITE_REVIEW.md). The optional upstream catalog is available with `--profile upstream`.
 
 ## Selected downloads
 
@@ -12,9 +12,9 @@ The default native profile is `laptop-6gb`. Its five individual downloads suppor
 | [TAEF2 image decoder](https://github.com/madebyollin/taesd/blob/fdbae2df989db95761f482efb8977e1182fb68d2/taef2_decoder.pth) | Latent to image on CPU, 2,704,756 bytes | Keep published FP16. ComfyUI requires both TAEF2 files to expose the VAE. The reviewed revision is MIT. [License](https://github.com/madebyollin/taesd/blob/fdbae2df989db95761f482efb8977e1182fb68d2/LICENSE) |
 | [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) · `realesr-animevideov3.pth` | Independent 4× Workbench upscale, 2,504,012 bytes | Keep published FP32. We inspected the checkpoint’s dtype and loaded it with the pinned backend. Tiling addresses activation memory. The publisher distributes this release under its BSD-3-Clause project license. [License](https://github.com/xinntao/Real-ESRGAN/blob/v0.2.5.0/LICENSE) |
 
-The five verified files total **6.12 GiB**. The offline size estimate is **6.20 GiB**. These figures cover the model files. Video and neural audio are outside the laptop selection.
+The five verified core files total **6.12 GiB**. The offline size estimate is **6.20 GiB**. These figures cover the core model files.
 
-For stills, install the first four files, start native ComfyUI, then select **Klein 4** and the **laptop_klein** profile. The profile defaults to 512 × 512, four steps, a single-image batch and a deterministic black-background cutout. For upscaling an existing sprite, install just Real-ESRGAN and choose ESRGAN in the Workbench. All five files can also be requested explicitly with `python scripts/download_models.py --preset laptop`. Add `--dry-run` for the offline size estimate.
+For stills, install the first four files, start native ComfyUI, then select **Klein 4** and the **laptop_klein** profile. The profile defaults to 512 × 512, four steps and a single-image batch. It uses BiRefNet Lite when installed, with black-background cutout as the fallback. For upscaling an existing sprite, install just Real-ESRGAN and choose ESRGAN in the Workbench. All five core files can be requested with `python scripts/download_models.py --preset laptop`. Add `--dry-run` for the offline size estimate.
 
 ### Verification before installation
 
@@ -31,7 +31,7 @@ The Windows verification run retrieved the two Hub file sizes and hashes and ver
 | Denoising | ComfyUI streams FP8 weights with `--novram`. The graph produces one latent per sampler run. |
 | Image decoding | TAEF2 runs on CPU. The model-management hook has already offloaded the preceding sampler’s managed weights. |
 | Workbench upscaling | ComfyUI loads the compact upscaler for its tiled stage and offloads its managed weights afterwards. |
-| Audio and postprocessing | The native supervisor hides CUDA from the UI, its workers and Audio Studio. The laptop audio service uses procedural engines. Studio’s host BiRefNet helper selects ONNX Runtime CPU if explicitly used with an existing model. |
+| Audio and postprocessing | The native supervisor hides CUDA from the UI, its workers and Audio Studio. Lite defaults to procedural audio and provides optional Qwen3-TTS 0.6B and ACE-Step Q4 CPU engines. Studio uses the pinned BiRefNet Lite weights with ONNX Runtime CPU when selected and installed. |
 
 Black Forest Labs estimates about 8 GB VRAM for its standard Klein 4B configuration. This 6 GB profile uses CPU stages, streamed weights and a smaller image size. [Publisher hardware guidance](https://github.com/black-forest-labs/flux2#flux2-klein)
 

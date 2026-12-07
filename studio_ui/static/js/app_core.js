@@ -955,7 +955,11 @@ const _ANIM_END_KEYFRAME_PRESETS = new Set(["attack", "death", "hurt", "transiti
 
 function updateAnimEndKeyframeRow() {
   const preset = document.getElementById("animPresetSel").value;
-  document.getElementById("animEndKeyframeRow").style.display = _ANIM_END_KEYFRAME_PRESETS.has(preset) ? "" : "none";
+  const singleStart = document.getElementById("animVideoBackendSel")?.value === "wan2.2-5b";
+  document.getElementById("animEndKeyframeRow").style.display = !singleStart && _ANIM_END_KEYFRAME_PRESETS.has(preset) ? "" : "none";
+  document.getElementById("animQualityRow").style.display = singleStart ? "none" : "";
+  const customPose = document.getElementById("animUseMannequinChk");
+  if (customPose) customPose.disabled = singleStart;
 }
 
 function getVisibleAssets() {
@@ -1458,6 +1462,16 @@ function connectWs() {
       if (s.capabilities?.laptop_profile && !state.laptopProfile) {
         state.laptopProfile = true;
         _setStillsTier("fast", 1);
+        for (const id of ["tierPbr", "tierLight"]) {
+          const button = document.getElementById(id);
+          if (button) button.disabled = true;
+        }
+        const videoBackend = document.getElementById("animVideoBackendSel");
+        if (videoBackend) {
+          for (const option of videoBackend.options) option.disabled = option.value !== "wan2.2-5b";
+          videoBackend.value = "wan2.2-5b";
+          updateAnimEndKeyframeRow();
+        }
         for (const id of ["audioEngineSel", "audioVoEngineSel", "avEngineSel", "audioMusicEngineSel"]) {
           const select = document.getElementById(id);
           if (!select) continue;
@@ -1466,6 +1480,7 @@ function connectWs() {
             if (!option.disabled) select.value = option.value;
           }
         }
+        if (typeof refreshAudioServiceStatus === "function") void refreshAudioServiceStatus();
       }
       const modDirty = typeof window._isModProDraftDirty === "function" && window._isModProDraftDirty();
       const scDirty = typeof window._isSceneDraftDirty === "function" && window._isSceneDraftDirty();
@@ -1724,7 +1739,7 @@ async function refreshVideoWorkflowsUi(probe = false) {
   const badgeEl = document.getElementById("animBackendReadyBadge");
   if (!backendSel || !rowEl) return;
   const vb = backendSel.value;
-  rowEl.style.display = vb === "wan2.2" ? "none" : "";
+  rowEl.style.display = (vb === "wan2.2" || vb === "wan2.2-5b") ? "none" : "";
   if (cwfControls) cwfControls.style.display = (vb === "custom_workflow" || vb === "minimax_h3") ? "" : "none";
   if (probe || !_cachedVideoWorkflows) {
     try {
@@ -1761,7 +1776,10 @@ async function refreshVideoWorkflowsUi(probe = false) {
 
 const _animVbSelEl = document.getElementById("animVideoBackendSel");
 if (_animVbSelEl) {
-  _animVbSelEl.onchange = () => refreshVideoWorkflowsUi(true);
+  _animVbSelEl.onchange = () => {
+    updateAnimEndKeyframeRow();
+    return refreshVideoWorkflowsUi(true);
+  };
 }
 const _animUploadWfBtn = document.getElementById("animUploadWorkflowBtn");
 const _animWfFileInp = document.getElementById("animWorkflowFileInput");
@@ -1980,6 +1998,8 @@ document.getElementById("startAnimBtn").onclick = async () => {
   const vbEl = document.getElementById("animVideoBackendSel");
   if (vbEl && vbEl.value && vbEl.value !== "wan2.2") {
     payload.videoBackend = vbEl.value;
+  }
+  if (payload.videoBackend && payload.videoBackend !== "wan2.2-5b") {
     const syncAudEl = document.getElementById("animSyncAudioChk");
     if (syncAudEl) payload.syncAudio = Boolean(syncAudEl.checked);
     const wfSelEl = document.getElementById("animWorkflowIdSel");
@@ -1989,10 +2009,10 @@ document.getElementById("startAnimBtn").onclick = async () => {
       payload.sourceFps = Number(srcFpsEl.value);
     }
   }
-  if (document.getElementById("animUseMannequinChk")?.checked && typeof window.getCustomPoseJoints === "function") {
+  if (payload.videoBackend !== "wan2.2-5b" && document.getElementById("animUseMannequinChk")?.checked && typeof window.getCustomPoseJoints === "function") {
     payload.customPoseJoints = window.getCustomPoseJoints();
   }
-  if (_ANIM_END_KEYFRAME_PRESETS.has(payload.preset)) {
+  if (payload.videoBackend !== "wan2.2-5b" && _ANIM_END_KEYFRAME_PRESETS.has(payload.preset)) {
     const endVal = document.getElementById("animEndSel").value;
     if (endVal && endVal.includes("||")) {
       const [endJobId, endFile] = endVal.split("||");

@@ -16,6 +16,8 @@ On Windows, run `.\Start-Studio.bat` from PowerShell after setup. The launcher s
 
 **Native RTX 3060 Laptop profile.** The five verified model files total **6.12 GiB**. Klein 4 stills and reference edits use the publisher’s FP8 denoiser, a CPU Q4_K_M text encoder and the two FP16 TAEF2 files. Workbench upscaling needs only Real-ESRGAN. On Windows, all three workflows passed with the native launcher on an RTX 3060 Laptop GPU with 6 GB VRAM. [Measured results](#rtx-3060-laptop-verification) · [Model catalog and licenses](docs/LAPTOP_MODELS.md)
 
+Lite also uses Klein for directional characters, world kits, modular parts and generative Workbench edits. Optional models add BiRefNet Lite on CPU, a Klein Q4_K_M denoiser, the original FLUX.2 VAE and a Wan 2.2 5B single-reference animation preview. The managed backend verifies the loaded model files against the Lite catalog before queuing inference. [Lite validation and coverage](docs/LITE_REVIEW.md)
+
 **Commercial game assets in the EU.** The selection targets local production and sale of exported files without model royalties, revenue caps, mandatory asset credits or game source disclosure. Studio checks the two Hub publishers’ release metadata before download. Editing imported sprites and procedural audio need no weights. [Commercial asset guidance](#using-exports-in-a-commercial-game)
 
 ![Game Asset Studio Create Hub](docs/evidence/slice18_ui_redesign/01_create_hub_hero_and_cards.png)
@@ -70,6 +72,8 @@ Most AI game-art scripts stop at generating raw square PNGs. **Game Asset Studio
 
 Install Python 3.12 and put FFmpeg (including ffprobe) on your PATH. From the project directory, set up the Studio Python environment once.
 
+The native dependencies are locked for CPython 3.12. The setup script can fetch or check the pinned ComfyUI and ComfyUI-GGUF revisions. [Reproducible setup](docs/REPRODUCIBLE_SETUP.md)
+
 **Windows PowerShell**
 
 ```powershell
@@ -117,6 +121,8 @@ Verified on Windows with `Start-Studio.bat --comfy-dir <path>`, the default `lap
 | Workbench Real-ESRGAN 4×, preview and apply | 512 × 512 → 2048 × 2048 PNG | 218 MiB |
 
 The saved 2048 × 2048 PNG matched the Workbench preview pixel for pixel. ComfyUI reported zero managed model weight bytes on CUDA after each node. The peaks measure memory reserved by PyTorch’s allocator. CUDA and the rest of the system can use additional VRAM. [How to rerun the Klein checks](docs/LAPTOP_MODELS.md#stage-memory-budget)
+
+In a separate Wan 2.2 5B preview test with five 1280 × 704 frames, moving tiled decoding to CUDA reduced the ComfyUI job from **13 min 32 s to 3 min 49 s**. PyTorch reserved up to **2,296 MiB** and the NVIDIA device counter sampled up to **2,467 MiB**. The resulting sprite kept its outline but showed horizontal bands in the generated frames. [Wan measurements and visual limitations](docs/LITE_REVIEW.md#rtx-3060-laptop-measurements)
 
 ## Hardware & Compatibility
 

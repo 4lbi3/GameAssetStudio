@@ -18,7 +18,10 @@ if os.environ.get("STUDIO_MANAGED_LAPTOP") == "1":
         from server import PromptServer
         from . import laptop_memory
         from .laptop_upscale import StudioLaptopUpscaleModelLoader
+        from .laptop_wan import StudioLaptopWanVAELoader
+        from .laptop_policy import install_prompt_policy
 
+        install_prompt_policy(execution, folder_paths, PromptServer.instance.routes)
         report = laptop_memory.install(execution, model_management, torch)
 
         @PromptServer.instance.routes.get("/studio/laptop-memory/{prompt_id}")
@@ -304,6 +307,7 @@ NODE_CLASS_MAPPINGS = {
 
 if os.environ.get("STUDIO_MANAGED_LAPTOP") == "1":
     NODE_CLASS_MAPPINGS["StudioLaptopUpscaleModelLoader"] = StudioLaptopUpscaleModelLoader
+    NODE_CLASS_MAPPINGS["StudioLaptopWanVAELoader"] = StudioLaptopWanVAELoader
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "StudioSaveConditioning": "Studio Save Conditioning",

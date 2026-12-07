@@ -71,6 +71,12 @@ def main():
     parser.add_argument("--comfy-python", type=Path, default=os.environ.get("COMFYUI_PYTHON"),
                         help="Python executable with ComfyUI dependencies (default: COMFYUI_PYTHON)")
     parser.add_argument("--comfy-cpu", action="store_true", help="Run the managed ComfyUI backend on CPU")
+    parser.add_argument("--audio-python", type=Path, default=os.environ.get("STUDIO_AUDIO_PYTHON"),
+                        help="Python executable for the optional neural audio runtime")
+    parser.add_argument("--klein-weights", choices=("fp8", "gguf"), default="fp8")
+    parser.add_argument("--klein-vae", choices=("tiny", "full"), default="tiny")
+    parser.add_argument("--wan-vae", choices=("cuda", "cpu"), default="cuda",
+                        help="Device for tiled Wan Lite video decoding (default: cuda)")
     parser.add_argument("--no-browser", action="store_true", help="Print the model library URL without opening a browser")
     parser.add_argument("--profile", choices=("laptop-6gb", "upstream"), default="laptop-6gb",
                         help="Native model catalog and GPU memory policy (default: laptop-6gb)")
@@ -80,6 +86,9 @@ def main():
 
     env = os.environ.copy()
     env["STUDIO_GPU_PROFILE"] = args.profile
+    env["STUDIO_KLEIN_VARIANT"] = args.klein_weights
+    env["STUDIO_KLEIN_CODEC"] = args.klein_vae
+    env["STUDIO_WAN_VAE"] = "cpu" if args.comfy_cpu else args.wan_vae
     laptop = args.profile == "laptop-6gb"
     studio_port = int(env.get("STUDIO_PORT", "8190"))
     audio_port = int(env.get("AUDIO_PORT", "8192"))
@@ -112,8 +121,9 @@ def main():
             "--input-directory", str(ROOT / "input"), "--output-directory", str(ROOT / "output"),
             "--extra-model-paths-config", str(ROOT / "scripts" / "studio_nodes.yaml"),
         ]))
+    audio_python = str(args.audio_python.resolve(strict=True)) if args.audio_python else sys.executable
     services.extend([
-        ("Audio Studio", ROOT, [sys.executable, "-u", "studio_audio/server.py"]),
+        ("Audio Studio", ROOT, [audio_python, "-u", "studio_audio/server.py"]),
         ("Studio UI", ROOT, [sys.executable, "-u", "studio_ui/server.py"]),
     ])
 
@@ -140,6 +150,7 @@ def main():
             if laptop:
                 if name == "ComfyUI":
                     service_env["STUDIO_MANAGED_LAPTOP"] = "1"
+                    service_env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(ROOT), service_env.get("PYTHONPATH"))))
                 else:
                     service_env.update(CUDA_VISIBLE_DEVICES="", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
             children.append(subprocess.Popen(command, cwd=cwd, env=service_env, start_new_session=os.name != "nt"))

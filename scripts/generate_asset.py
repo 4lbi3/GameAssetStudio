@@ -68,6 +68,7 @@ def prepare_reference_image(src_path: Path, target_size: int = 1024, fill_rgb: t
 
 
 def http_json(url: str, data: dict | None = None, timeout: int = 30) -> dict:
+    laptop_models.check_comfy_request(url, data)
     req = urllib.request.Request(url)
     body = None
     if data is not None:
@@ -519,6 +520,9 @@ def main() -> int:
     parser.add_argument("--url", default=DEFAULT_URL)
     parser.add_argument("--compile-preview", action="store_true", help="Also write a 256x256 transparent cutout preview")
     args = parser.parse_args()
+    if laptop_models.active():
+        args.engine, args.mode = "flux2klein", "fast"
+        args.width, args.height = laptop_models.image_size(args.width, args.height)
 
     base_url = args.url.rstrip("/")
     args.out.mkdir(parents=True, exist_ok=True)

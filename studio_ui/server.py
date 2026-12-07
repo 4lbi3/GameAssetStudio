@@ -712,7 +712,8 @@ def _check_models_status() -> dict[str, bool]:
         "q6_unet": (MODELS_DIR / "unet" / "qwen-image-2512-Q6_K.gguf").is_file(),
         "edit_q4_unet": (MODELS_DIR / "unet" / "qwen-image-edit-2511-Q4_K_M.gguf").is_file(),
         "edit_q6_unet": (MODELS_DIR / "unet" / "qwen-image-edit-2511-Q6_K.gguf").is_file(),
-        "flux_klein_unet": (MODELS_DIR / "diffusion_models" / (laptop_models.KLEIN if laptop_models.active() else "flux-2-klein-4b.safetensors")).is_file(),
+        "flux_klein_unet": (MODELS_DIR / (laptop_models.FILES[laptop_models.klein_required()[0]]["rel_dest"]
+                                         if laptop_models.active() else "diffusion_models/flux-2-klein-4b.safetensors")).is_file(),
         "nvfp4_hw_supported": gpu_caps.gpu_supports_nvfp4(),
         "qwen_te": (MODELS_DIR / "text_encoders" / "qwen_2.5_vl_7b_fp8_scaled.safetensors").is_file(),
         "qwen_vae": (MODELS_DIR / "vae" / "qwen_image_vae.safetensors").is_file(),
@@ -720,7 +721,7 @@ def _check_models_status() -> dict[str, bool]:
         "wan_low": (MODELS_DIR / "diffusion_models" / "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors").is_file(),
         "wan_fun_control": wan_mc["fun_control"],
         "wan_vace": wan_mc["vace"],
-        "birefnet": (MODELS_DIR / "birefnet" / "BiRefNet-general-epoch_244.onnx").is_file(),
+        "birefnet": laptop_models.birefnet_path(MODELS_DIR).is_file(),
     }
 
 
@@ -4148,10 +4149,12 @@ def build_app(state: StudioState) -> web.Application:
             raise web.HTTPBadRequest(text=f"Failed to parse profile {prof_name}: {exc}") from exc
 
         tier = str(body.get("tier") or ("fast" if laptop_models.active() else "pbr20")).strip().lower()
+        if laptop_models.active() and tier != "fast":
+            raise web.HTTPBadRequest(text="The laptop-6gb profile uses the Klein 4 fast tier.")
         is_fast = (tier == "fast")
         if is_fast and laptop_models.active() and os.environ.get("STUDIO_MANAGED_COMFY") == "1":
             rows = await asyncio.to_thread(library.inventory)
-            missing = [row["name"] for row in rows if row["id"] != "realesr_anime" and row["status"] != "available"]
+            missing = [row["name"] for row in rows if row["id"] in laptop_models.klein_required() and row["status"] != "available"]
             if missing:
                 raise web.HTTPPreconditionFailed(text="Install or verify these files in Model library: " + ", ".join(missing))
         no_lightning = (tier != "lightning8") and (not is_fast)
@@ -4593,7 +4596,7 @@ def build_app(state: StudioState) -> web.Application:
                 raise web.HTTPBadRequest(text="cropBox must satisfy x2 > x1 and y2 > y1 within image bounds")
             rgba_im = rgba_im.crop((cx1, cy1, cx2, cy2))
 
-        birefnet_model = (MODELS_DIR / "birefnet" / "BiRefNet-general-epoch_244.onnx").resolve()
+        birefnet_model = laptop_models.birefnet_path(MODELS_DIR).resolve()
         if run_cutout and not birefnet_model.is_file():
             raise web.HTTPServiceUnavailable(
                 text=f"BiRefNet ONNX model not found at {birefnet_model}"
@@ -4926,7 +4929,7 @@ def build_app(state: StudioState) -> web.Application:
         boxes = body.get("boxes")
         notes = str(body.get("notes") or body.get("prompt") or "").strip()
 
-        birefnet_model = (MODELS_DIR / "birefnet" / "BiRefNet-general-epoch_244.onnx").resolve()
+        birefnet_model = laptop_models.birefnet_path(MODELS_DIR).resolve()
         if cleanup_preset == "birefnet" and not birefnet_model.is_file():
             raise web.HTTPServiceUnavailable(text=f"BiRefNet ONNX model not found at {birefnet_model}")
         will_use_birefnet = False
@@ -5411,9 +5414,6 @@ def build_app(state: StudioState) -> web.Application:
         }
         if custom_pose_kfs_norm:
             anim_item["customPoseKeyframes"] = custom_pose_kfs_norm
-            (job_dir / "custom_pose_keyframes.json").write_text(
-                json.dumps(custom_pose_kfs_norm, indent=2), encoding="utf-8"
-            )
         one_way_neg = (
             "rebound, standing back up, reverse playback, bright flash, whiteout, lens flare, static freeze, cropped sprite"
             + neg_suffix
@@ -5459,6 +5459,9 @@ def build_app(state: StudioState) -> web.Application:
             if chain_neg:
                 chain_updates["negative"] = chain_neg
             anim_item.update(chain_updates)
+        elif preset == "turn180" and (laptop_models.active() or
+                (merged_in.get("videoBackend") or merged_in.get("video_backend")) == laptop_models.WAN_BACKEND):
+            anim_item.update({"animMode": "i2v", "frames": std_frames, "loop": False, "pingpong": False})
         elif preset == "turn180":
             def _make_flip() -> Path:
                 flipped = job_dir / f"{base_name}_facing_left.png"
@@ -5627,6 +5630,12 @@ def build_app(state: StudioState) -> web.Application:
         try:
             eff_vb_in = raw_vb or ("custom_workflow" if (raw_cwf is not None or raw_wf_id) else "wan2.2")
             video_backend = video_workflow_adapters.normalize_video_backend(str(eff_vb_in))
+            motion = str(merged_in_vid.get("motionControl") or merged_in_vid.get("motion_control") or "auto").strip().lower()
+            explicit_pose = raw_c_joints or raw_c_kfs
+            video_backend = laptop_models.video_backend(video_backend,
+                has_overrides=bool(raw_wf_id or raw_cwf or raw_wbind or raw_vov or explicit_pose or
+                                   motion not in {"", "auto", "none", "off", "disabled"}),
+                has_end_frames=bool(end_path or keyframe_chain or anim_item.get("animMode") == "flf2v"))
             if raw_wf_id:
                 raw_wf_id = video_workflow_adapters.validate_workflow_id(raw_wf_id)
             if raw_cwf is not None:
@@ -5635,17 +5644,29 @@ def build_app(state: StudioState) -> web.Application:
                 raise ValueError("custom_workflow requires videoWorkflowId or customWorkflow JSON.")
         except ValueError as exc:
             raise web.HTTPBadRequest(text=str(exc)) from exc
+        if custom_pose_kfs_norm:
+            (job_dir / "custom_pose_keyframes.json").write_text(
+                json.dumps(custom_pose_kfs_norm, indent=2), encoding="utf-8"
+            )
+        if video_backend == laptop_models.WAN_BACKEND:
+            sync_audio = False
+            anim_item["width"], anim_item["height"] = laptop_models.WAN_DEFAULT_SIZE
+            if laptop_models.active() and os.environ.get("STUDIO_MANAGED_COMFY") == "1":
+                rows = await asyncio.to_thread(library.inventory)
+                missing = [row["name"] for row in rows if row["id"] in laptop_models.WAN_FILES and row["status"] != "available"]
+                if missing:
+                    raise web.HTTPPreconditionFailed(text="Install or verify these files in Model Library: " + ", ".join(missing))
 
         anim_defaults = {
-            "width": anim_dim,
-            "height": anim_dim,
+            "width": anim_item["width"],
+            "height": anim_item["height"],
             "targetFrames": target_frames,
             "anchor": anchor,
             "cellSize": cell_size,
             "cols": sheet_cols,
             "fps": fps,
             "padMargin": 12,
-            "bgHex": "#1B1E24",
+            "bgHex": "#000000" if video_backend == laptop_models.WAN_BACKEND else "#1B1E24",
             "pixelArt": pixel_art_grid,
             "pixelColors": pixel_colors,
             "canonicalScale": canonical_scale,
@@ -5749,6 +5770,13 @@ def build_app(state: StudioState) -> web.Application:
 
     @routes.get("/api/video_workflows")
     async def api_list_video_workflows(req: web.Request) -> web.Response:
+        if laptop_models.active():
+            rows = await asyncio.to_thread(library.inventory)
+            ready = all(row["status"] == "available" for row in rows if row["id"] in laptop_models.WAN_FILES)
+            return web.json_response({"ok": True, "backends": [{
+                "backend": laptop_models.WAN_BACKEND, "label": "Wan 2.2 5B (Preview, Single Start Image)",
+                "supports_flf2v": False, "supports_synced_audio": False, "ready": ready,
+            }], "custom_workflows": [], "capabilities": {"wan_lite_weights_ready": ready}})
         probe = str(req.query.get("probe", "1")).strip().lower() not in ("0", "false", "no")
         data = await asyncio.to_thread(
             video_workflow_adapters.list_video_workflows,
@@ -8276,7 +8304,7 @@ def build_app(state: StudioState) -> web.Application:
                             return web.json_response(data)
             except Exception:
                 pass
-        return web.json_response({
+        fallback = {
             "ok": True,
             "reachable": False,
             "service": "studio-audio",
@@ -8295,7 +8323,15 @@ def build_app(state: StudioState) -> web.Application:
                 "ace_step_1_5": {"category": "music", "license_tier": "mit", "installed": False},
                 "procedural_music": {"category": "music", "license_tier": "cc0_procedural", "installed": True},
             },
-        })
+        }
+        if laptop_models.active():
+            fallback["engines"] = {key: value for key, value in fallback["engines"].items()
+                                   if key in laptop_models.LITE_AUDIO_CATALOG}
+            fallback["engines"].update({
+                "qwen3_tts_lite": {"category": "vo", "license_tier": "apache_2_0", "installed": False},
+                "ace_step_lite": {"category": "music", "license_tier": "mit", "installed": False},
+            })
+        return web.json_response(fallback)
 
     @routes.get("/api/audio_kits")
     async def api_list_audio_kits(req: web.Request) -> web.Response:
@@ -8347,6 +8383,10 @@ def build_app(state: StudioState) -> web.Application:
             if category == "vo"
             else ("ace_step_1_5" if category in ("music", "ambient") else "stable_audio_open_small")
         )
+        procedural = "procedural_vo" if category == "vo" else (
+            "procedural_music" if category in {"music", "ambient"} else "procedural_synth")
+        if laptop_models.active():
+            default_eng = procedural
         engine = str(body.get("engine") or default_eng).strip().lower()
         variants = _parse_int_arg(body.get("variants"), 1 if category == "music" else 3, "variants")
         dsp_preset = str(body.get("dspPreset") or body.get("dsp_preset") or "none").strip().lower()
@@ -8380,6 +8420,12 @@ def build_app(state: StudioState) -> web.Application:
                 engine = str(voice_obj.get("engine") or engine)
             if not body.get("dspPreset") and not body.get("dsp_preset") and voice_obj.get("default_dsp_preset"):
                 dsp_preset = str(voice_obj["default_dsp_preset"])
+        if laptop_models.active():
+            if engine not in laptop_models.LITE_AUDIO_ENGINES[procedural]:
+                raise web.HTTPBadRequest(text=f"Audio engine {engine} is unavailable in laptop-6gb")
+        native_audio = engine in {"qwen3_tts_lite", "ace_step_lite"}
+        if native_audio:
+            generate_gpu = False
         voice_description = str(body.get("voiceDescription") or body.get("voice_description") or (voice_obj or {}).get("voice_description") or "").strip()
         speaker_preset = str(body.get("speakerPreset") or body.get("speaker_preset") or (voice_obj or {}).get("speaker_preset") or "Ryan").strip()
         language = str(body.get("language") or (voice_obj or {}).get("language") or "English").strip()
@@ -8479,7 +8525,7 @@ def build_app(state: StudioState) -> web.Application:
             "--audio-url", AUDIO_SERVICE_URL,
             "--comfy-url", COMFYUI_URL,
         ]
-        if not generate_gpu or engine in {"procedural_synth", "procedural_vo", "procedural_music"}:
+        if not native_audio and (not generate_gpu or engine in {"procedural_synth", "procedural_vo", "procedural_music"}):
             extra_args.append("--offline")
 
         ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")

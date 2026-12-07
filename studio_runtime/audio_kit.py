@@ -8,6 +8,8 @@ import re
 import time
 from typing import Any
 
+from studio_audio import ace_lite, qwen_lite
+
 try:
     from studio_runtime import audio_post, resource_locks
 except ImportError:
@@ -21,11 +23,12 @@ VALID_TTS_ENGINES: tuple[str, ...] = (
     "qwen3_tts_voicedesign",
     "qwen3_tts_clone",
     "qwen3_tts_custom",
+    qwen_lite.ENGINE,
     "chatterbox",
     "chatterbox_turbo",
     "procedural_vo",
 )
-VALID_MUSIC_ENGINES: tuple[str, ...] = ("ace_step_1_5", "procedural_music")
+VALID_MUSIC_ENGINES: tuple[str, ...] = ("ace_step_1_5", ace_lite.ENGINE, "procedural_music")
 VALID_AUDIO_ENGINES: tuple[str, ...] = VALID_SFX_ENGINES + VALID_TTS_ENGINES + VALID_MUSIC_ENGINES
 VALID_REVIEW_STATES = {"pending", "approved", "rejected"}
 
@@ -54,6 +57,7 @@ ENGINE_LICENSE_TIERS: dict[str, dict[str, str]] = {
         "license_tier": "apache_2_0",
         "license_note": "Apache 2.0 (Qwen3-TTS 1.7B CustomVoice)",
     },
+    qwen_lite.ENGINE: qwen_lite.LICENSE,
     "chatterbox": {
         "license_tier": "mit",
         "license_note": "MIT License (ResembleAI Chatterbox)",
@@ -70,6 +74,7 @@ ENGINE_LICENSE_TIERS: dict[str, dict[str, str]] = {
         "license_tier": "mit",
         "license_note": "ACE-Step publishes the project under MIT. The specific downloaded checkpoint still needs license verification.",
     },
+    ace_lite.ENGINE: ace_lite.LICENSE,
     "procedural_music": {
         "license_tier": "cc0_procedural",
         "license_note": "Deterministic built-in BPM/key music loop synthesizer (CC0 / offline fallback)",
@@ -243,10 +248,10 @@ def create_audio_kit(
     if eng not in VALID_AUDIO_ENGINES:
         raise ValueError(f"Unsupported audio engine: {engine!r}. Expected one of {VALID_AUDIO_ENGINES}")
     _cat_engines = {
-        "sfx": ("stable_audio_open_small", "tangoflux", "procedural_synth"),
-        "vo": ("qwen3_tts_voicedesign", "qwen3_tts_clone", "qwen3_tts_custom", "chatterbox", "chatterbox_turbo", "procedural_vo"),
-        "music": ("ace_step_1_5", "procedural_music"),
-        "ambient": ("ace_step_1_5", "procedural_music"),
+        "sfx": VALID_SFX_ENGINES,
+        "vo": VALID_TTS_ENGINES,
+        "music": VALID_MUSIC_ENGINES,
+        "ambient": VALID_MUSIC_ENGINES,
     }
     allowed_engs = _cat_engines.get(cat, ())
     if eng not in allowed_engs:

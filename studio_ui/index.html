@@ -709,13 +709,14 @@
               <label class="field-label" for="animVideoBackendSel">Local Video Model</label>
               <select class="input" id="animVideoBackendSel">
                 <option value="wan2.2" selected>Wan 2.2 14B (Two-Phase Default)</option>
+                <option value="wan2.2-5b">Wan 2.2 5B (Preview, Single Start Image)</option>
                 <option value="minimax_h3">MiniMax H3 (Video + Synced Audio)</option>
                 <option value="ltx_video">LTX-Video (Fast Single-Pass)</option>
                 <option value="custom_workflow">Custom ComfyUI Workflow JSON</option>
               </select>
             </div>
 
-            <div>
+            <div id="animQualityRow">
               <label class="field-label" for="animQualitySel">Quality / Step Tier</label>
               <select class="input" id="animQualitySel">
                 <option value="lightning4" selected>Fast Distilled (4-6 Steps)</option>
@@ -1279,10 +1280,19 @@
                     <option value="qwen3_tts_voicedesign" selected>Qwen3-TTS 1.7B VoiceDesign (Apache 2.0)</option>
                     <option value="qwen3_tts_clone">Qwen3-TTS 1.7B Zero-Shot Clone (Apache 2.0)</option>
                     <option value="qwen3_tts_custom">Qwen3-TTS 1.7B CustomVoice (Apache 2.0)</option>
+                    <option value="qwen3_tts_lite" disabled>Qwen3-TTS 0.6B CustomVoice (Local CPU)</option>
                     <option value="chatterbox">Chatterbox Exaggeration (MIT)</option>
                     <option value="chatterbox_turbo">Chatterbox Turbo Paralinguistic (MIT)</option>
                     <option value="procedural_vo">Procedural VO (Built-in CC0)</option>
                   </select>
+                </div>
+                <div id="avLiteSpeakerRow" hidden>
+                  <label class="field-label" for="avLiteSpeaker">Preset speaker</label>
+                  <select class="input" id="avLiteSpeaker"><option>Ryan</option></select>
+                </div>
+                <div id="avLiteLangRow" hidden>
+                  <label class="field-label" for="avLiteLanguage">Language</label>
+                  <select class="input" id="avLiteLanguage"><option>English</option></select>
                 </div>
                 <div class="full-span">
                   <label class="field-label" for="avDescInput">Voice Description / Persona Prompt</label>
@@ -1323,9 +1333,24 @@
                   <option value="qwen3_tts_voicedesign" selected>Qwen3-TTS 1.7B VoiceDesign (Apache 2.0)</option>
                   <option value="qwen3_tts_clone">Qwen3-TTS 1.7B Clone (Apache 2.0)</option>
                   <option value="qwen3_tts_custom">Qwen3-TTS 1.7B CustomVoice (Apache 2.0)</option>
+                  <option value="qwen3_tts_lite" disabled>Qwen3-TTS 0.6B CustomVoice (Local CPU)</option>
                   <option value="chatterbox">Chatterbox Exaggeration (MIT)</option>
                   <option value="chatterbox_turbo">Chatterbox Turbo Tags (MIT)</option>
                   <option value="procedural_vo">Procedural VO (Offline CC0)</option>
+                </select>
+              </div>
+              <div id="audioVoLiteSpeakerRow" hidden>
+                <label class="field-label" for="audioVoLiteSpeaker">Preset speaker</label>
+                <select class="input" id="audioVoLiteSpeaker">
+                  <option>Ryan</option><option>Aiden</option><option>Vivian</option><option>Serena</option><option>Uncle_Fu</option>
+                  <option>Dylan</option><option>Eric</option><option>Ono_Anna</option><option>Sohee</option>
+                </select>
+              </div>
+              <div id="audioVoLiteLangRow" hidden>
+                <label class="field-label" for="audioVoLiteLanguage">Language</label>
+                <select class="input" id="audioVoLiteLanguage">
+                  <option>English</option><option>Italian</option><option>Chinese</option><option>Japanese</option><option>Korean</option>
+                  <option>German</option><option>French</option><option>Russian</option><option>Portuguese</option><option>Spanish</option>
                 </select>
               </div>
               <div class="full-span">
@@ -1399,6 +1424,7 @@
                 <label class="field-label" for="audioMusicEngineSel">Music Engine</label>
                 <select class="input" id="audioMusicEngineSel">
                   <option value="ace_step_1_5" selected>ACE-Step 1.5 (checkpoint terms need review)</option>
+                  <option value="ace_step_lite" disabled>ACE-Step 1.5 Q4 (Local CPU)</option>
                   <option value="procedural_music">Procedural Loop BGM (Built-in CC0)</option>
                 </select>
               </div>
@@ -2768,7 +2794,7 @@
             <strong>AI Outpainting &amp; Upscaling</strong>
             <span class="pill accent">Local GPU Stage</span>
           </div>
-          <p class="field-hint" style="margin:4px 0 8px">Expand borders while keeping inner pixels bit-identical, or upscale 2×/4× with Pixel EPX / Local Qwen AI Detail.</p>
+          <p class="field-hint" style="margin:4px 0 8px">Expand borders while preserving the original pixels, or upscale 2×/4× with Pixel EPX, Real-ESRGAN, or local AI detail.</p>
           <div class="form-grid">
             <div><label class="field-label" for="wbOutpaintTop">Expand Top (px)</label><input class="input" id="wbOutpaintTop" type="number" min="0" max="512" value="0"></div>
             <div><label class="field-label" for="wbOutpaintBottom">Expand Bottom (px)</label><input class="input" id="wbOutpaintBottom" type="number" min="0" max="512" value="0"></div>
@@ -2792,7 +2818,7 @@
             <div>
               <label class="field-label" for="wbUpscaleModeSel">Upscale Engine</label>
               <select class="input" id="wbUpscaleModeSel">
-                <option value="ai_detail" selected>Qwen AI Detail Polish</option>
+                <option value="ai_detail" selected>Local AI Detail</option>
                 <option value="esrgan">Real-ESRGAN 2×/4× (Local)</option>
                 <option value="pixel_epx">Pixel Art EPX (Scale2x)</option>
                 <option value="pixel_nearest">Pixel Nearest Crisp</option>

@@ -4,7 +4,7 @@ Reviewed on 7 December 2026. This inventory records the terms of software instal
 
 ## Native Studio on Windows
 
-The base install resolves to 23 direct and transitive Python distributions for CPython 3.12 on Windows x86-64. The table links the exact wheel inspected, including its PyPI SHA-256. We matched every downloaded file against its published digest and read its package metadata and available license notices. Requirements are mostly unpinned, so a later install can yield other artifacts. The table records the main declared license. Bundled libraries have their own notices.
+The base install resolves to 23 direct and transitive Python distributions for CPython 3.12 on Windows x86-64. The table links the exact wheel inspected, including its PyPI SHA-256. We matched every downloaded file against its published digest and read its package metadata and available license notices. The native requirements lock pins these versions. The table records the main declared license. Bundled libraries have their own notices. [Reproducible native setup](REPRODUCIBLE_SETUP.md)
 
 | Python distribution | Declared license or applicable notice | Inspected artifact |
 | --- | --- | --- |

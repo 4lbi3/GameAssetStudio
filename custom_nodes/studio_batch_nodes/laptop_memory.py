@@ -3,6 +3,7 @@ from collections import deque
 import functools
 import threading
 import logging
+from time import perf_counter
 
 GIB = 1024 ** 3
 
@@ -32,6 +33,7 @@ def install(execution, manager, torch):
 
     @functools.wraps(original)
     async def execute_stage(server, dynprompt, caches, current_item, extra_data, executed, prompt_id, *args, **kwargs):
+        started = perf_counter()
         if cuda:
             torch.cuda.reset_peak_memory_stats(device)
         try:
@@ -39,6 +41,7 @@ def install(execution, manager, torch):
         finally:
             # Cache entries may still hold patchers for later graph nodes. Offload
             # their weights through ComfyUI so the next consumer can reload them.
+            release_started = perf_counter()
             try:
                 if cuda:
                     torch.cuda.synchronize(device)
@@ -51,6 +54,8 @@ def install(execution, manager, torch):
                               if m.device.type == "cuda")
             stage = {"prompt_id": prompt_id, "node": current_item,
                      "type": dynprompt.get_node(current_item)["class_type"], "managed_gpu_weights_after_bytes": gpu_weights,
+                     "execution_s": round(release_started - started, 4),
+                     "release_s": round(perf_counter() - release_started, 4),
                      "peak_reserved_bytes": torch.cuda.max_memory_reserved(device) if cuda else 0,
                      "reserved_after_bytes": torch.cuda.memory_reserved(device) if cuda else 0}
             with lock:

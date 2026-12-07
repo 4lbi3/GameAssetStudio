@@ -88,6 +88,7 @@ def prepare_reference_image(
 
 
 def http_json(url: str, data: dict | None = None, timeout: int = 120) -> dict:
+    laptop_models.check_comfy_request(url, data)
     req = urllib.request.Request(url)
     body = None
     if data is not None:
@@ -1833,6 +1834,8 @@ def get_comfy_free_vram_mb(base_url: str) -> float | None:
 
 def _should_unload_for_birefnet(base_url: str, min_free_mb: int = 9600) -> bool:
     """Return True only when ComfyUI lacks enough headroom (~9.4 GiB peak) to co-run BiRefNet safely."""
+    if laptop_models.active():
+        return False
     free_mb = get_comfy_free_vram_mb(base_url)
     if free_mb is None:
         return True
@@ -1855,7 +1858,7 @@ def _host_has_onnxruntime() -> bool:
 
 
 def _host_birefnet_model() -> Path:
-    return STUDIO_ROOT / "models" / "birefnet" / "BiRefNet-general-epoch_244.onnx"
+    return laptop_models.birefnet_path(STUDIO_ROOT / "models")
 
 
 def _load_runtime_modules():
@@ -2585,7 +2588,7 @@ def cutout_birefnet_docker(
 ) -> Path:
     """Run MIT BiRefNet ONNX natively on host RAM (preferred) or inside Docker container."""
     eff_anchor = anchor if anchor in ("center", "bottom-center") else "center"
-    host_model = STUDIO_ROOT / "models" / "birefnet" / "BiRefNet-general-epoch_244.onnx"
+    host_model = _host_birefnet_model()
     if _host_has_onnxruntime() and host_model.is_file():
         cmd = [
             sys.executable,
@@ -2709,6 +2712,12 @@ def cmd_generate(args: argparse.Namespace) -> int:
     width = args.width if args.width is not None else int(profile.get("width", 1024))
     height = args.height if args.height is not None else int(profile.get("height", 1024))
     cutout = _normalize_cutout_mode(args.cutout or profile.get("cutout") or "birefnet")
+    if laptop_models.active():
+        mode, quant, steps, cfg = "fast", laptop_models.klein_variant(), 4, 1.0
+        width, height = laptop_models.image_size(args.width or int(profile.get("width", 512)),
+                                               args.height or int(profile.get("height", 512)))
+        if cutout == "birefnet" and not _host_birefnet_model().is_file():
+            cutout = "black_flood"
     export_size = args.export_size if args.export_size is not None else int(profile.get("exportSize", 512))
     pad_margin = args.pad_margin if args.pad_margin is not None else int(profile.get("padMargin", 16))
     pixel_art = args.pixel_art if args.pixel_art is not None else int(profile.get("pixelArtGrid", 0))
@@ -2716,6 +2725,8 @@ def cmd_generate(args: argparse.Namespace) -> int:
 
     style_prefix = profile.get("stylePrefix", "")
     full_prompt = f"{style_prefix} {args.prompt}".strip() if style_prefix and not args.raw_prompt else args.prompt
+    if laptop_models.active() and cutout == "black_flood":
+        full_prompt += ". Keep the complete silhouette against a uniform pure black background."
     negative_prompt = args.negative if args.negative is not None else profile.get("negativePrompt", "")
 
     base_url = args.url.rstrip("/")
@@ -2865,8 +2876,6 @@ def cmd_generate(args: argparse.Namespace) -> int:
 def cmd_animate(args: argparse.Namespace) -> int:
     if (args.frames - 1) % 4 != 0 or args.frames < 5:
         raise ValueError(f"Wan 2.2 requires --frames = 4k + 1 >= 5 (e.g. 9, 13, 17, 21, 25), got {args.frames}")
-    if args.width % 16 != 0 or args.height % 16 != 0:
-        raise ValueError(f"--width and --height must be divisible by 16, got {args.width}x{args.height}")
     if not args.start.is_file():
         raise FileNotFoundError(f"Start frame not found: {args.start}")
     if args.end is not None and not args.end.is_file():
@@ -2875,6 +2884,21 @@ def cmd_animate(args: argparse.Namespace) -> int:
     anim_mode = args.anim_mode
     if anim_mode == "auto":
         anim_mode = "flf2v" if args.end is not None else "i2v"
+    vid_backend = video_workflow_adapters.normalize_video_backend(getattr(args, "video_backend", "wan2.2"))
+    wf_arg = str(getattr(args, "video_workflow", "") or "").strip()
+    if wf_arg and vid_backend == "wan2.2":
+        vid_backend = "custom_workflow"
+    vid_backend = laptop_models.video_backend(vid_backend, has_overrides=bool(wf_arg),
+                                              has_end_frames=bool(args.end or anim_mode == "flf2v"))
+    default_width, default_height = laptop_models.WAN_DEFAULT_SIZE if vid_backend == laptop_models.WAN_BACKEND else (512, 512)
+    args.width = default_width if args.width is None else args.width
+    args.height = default_height if args.height is None else args.height
+    if args.width % 16 != 0 or args.height % 16 != 0:
+        raise ValueError(f"--width and --height must be divisible by 16, got {args.width}x{args.height}")
+    if vid_backend == laptop_models.WAN_BACKEND:
+        args.width, args.height = laptop_models.wan_image_size(args.width, args.height)
+        if args.cutout == "birefnet" and not _host_birefnet_model().is_file():
+            args.cutout = "black"
 
     loop = args.loop if args.loop is not None else (args.end is None)
     pingpong = args.pingpong if args.pingpong is not None else (anim_mode == "i2v" and loop)
@@ -2884,7 +2908,8 @@ def cmd_animate(args: argparse.Namespace) -> int:
     cfg = args.cfg if args.cfg is not None else (3.5 if no_lightning else 1.0)
     shift = args.shift if args.shift is not None else (8.0 if no_lightning else 5.0)
     clip_device = args.clip_device or "default"
-    bg_rgb = parse_hex_rgb(args.bg_hex)
+    default_bg_hex = "#000000" if vid_backend == laptop_models.WAN_BACKEND and args.cutout == "black" else "#1B1E24"
+    bg_rgb = parse_hex_rgb(args.bg_hex or default_bg_hex)
 
     base_url = args.url.rstrip("/")
     args.out.mkdir(parents=True, exist_ok=True)
@@ -2914,12 +2939,8 @@ def cmd_animate(args: argparse.Namespace) -> int:
                 end_uploaded = upload_image(base_url, end_stage, end_stage.name)
 
     seed = random.randint(1, 2**31 - 1) if args.seed < 0 else args.seed
-    vid_backend = video_workflow_adapters.normalize_video_backend(getattr(args, "video_backend", "wan2.2"))
-    wf_arg = str(getattr(args, "video_workflow", "") or "").strip()
-    sync_audio = bool(getattr(args, "sync_audio", True))
+    sync_audio = vid_backend != laptop_models.WAN_BACKEND and bool(getattr(args, "sync_audio", True))
     explicit_src_fps = getattr(args, "source_fps", None)
-    if wf_arg and vid_backend == "wan2.2":
-        vid_backend = "custom_workflow"
 
     token = uuid.uuid4().hex[:10]
     stage_root = STUDIO_ROOT / "output" / "_anim_stage" / token
@@ -3051,7 +3072,7 @@ def cmd_animate(args: argparse.Namespace) -> int:
             frames_generated_count = len(out_files)
 
         tp0 = time.perf_counter()
-        host_model = STUDIO_ROOT / "models" / "birefnet" / "BiRefNet-general-epoch_244.onnx"
+        host_model = _host_birefnet_model()
         common_args = [
             "--name", args.name,
             "--cell-size", str(args.cell_size),
@@ -3530,6 +3551,13 @@ def _prepare_batch_image_item(
     width = int(merged.get("width") or prof.get("width", 1024))
     height = int(merged.get("height") or prof.get("height", 1024))
     cutout = _normalize_cutout_mode(merged.get("cutout") or prof.get("cutout") or "birefnet")
+    if laptop_models.active():
+        mode, quant, steps, cfg = "fast", laptop_models.klein_variant(), 4, 1.0
+        width, height = laptop_models.image_size(int(merged.get("width") or prof.get("width", 512)),
+                                               int(merged.get("height") or prof.get("height", 512)))
+        if cutout == "birefnet" and not _host_birefnet_model().is_file():
+            cutout = "black_flood"
+        controlnet_patch = None
     export_size = int(merged["exportSize"]) if merged.get("exportSize") is not None else int(prof.get("exportSize", 512))
     pad_margin = int(merged["padMargin"]) if merged.get("padMargin") is not None else int(prof.get("padMargin", 16))
     if merged.get("pixelArt") is not None:
@@ -3556,6 +3584,8 @@ def _prepare_batch_image_item(
     raw_prompt_flag = bool(merged.get("rawPrompt", False))
     prompt_body = str(merged["prompt"])
     full_prompt = f"{style_prefix} {prompt_body}".strip() if style_prefix and not raw_prompt_flag else prompt_body
+    if laptop_models.active() and cutout == "black_flood":
+        full_prompt += ". Keep the complete silhouette against a uniform pure black background."
     negative_prompt = str(merged["negative"]) if merged.get("negative") is not None else str(prof.get("negativePrompt", ""))
     refs_raw = [_resolve_manifest_path(merged[k], manifest_dir) for k in ("ref1", "ref2", "ref3") if merged.get(k)]
     hero_ref = _resolve_manifest_path(merged["heroRef"], manifest_dir) if merged.get("heroRef") else (refs_raw[0] if refs_raw else None)
@@ -3900,7 +3930,7 @@ def _batch_run_image_group(
 
     use_two_phase = bool(two_phase_cond and can_batch_cond)
     eff_batch = max(1, int(batch_size))
-    qwen_cn_patch = _discover_qwen_controlnet_patch(base_url) if any(
+    qwen_cn_patch = _discover_qwen_controlnet_patch(base_url) if not laptop_models.active() and any(
         raw_item.get("poseGuide") or defaults.get("poseGuide") for raw_item in items
     ) else None
     prepared: list[dict] = []
@@ -4946,12 +4976,29 @@ def _batch_run_animations(
         anim_mode = str(merged.get("animMode", "auto"))
         if anim_mode == "auto":
             anim_mode = "flf2v" if (end_path is not None or keyframe_chain) else "i2v"
+        overrides = any(merged.get(key) for key in ("customWorkflow", "custom_workflow", "videoWorkflowId",
+                                                     "video_workflow_id", "workflowBindings", "workflow_bindings",
+                                                     "videoModelOverrides", "video_model_overrides"))
+        backend = video_workflow_adapters.normalize_video_backend(
+            merged.get("videoBackend") or merged.get("video_backend") or ("custom_workflow" if overrides else "wan2.2"))
+        motion = str(merged.get("motionControl") or merged.get("motion_control") or "auto").strip().lower()
+        explicit_pose = merged.get("customPoseKeyframes") or merged.get("custom_pose_keyframes")
+        backend = laptop_models.video_backend(backend,
+                                              has_overrides=bool(overrides or explicit_pose or motion not in {"", "auto", "none", "off", "disabled"}),
+                                              has_end_frames=bool(end_path or keyframe_chain or anim_mode == "flf2v"))
         loop = bool(merged["loop"]) if merged.get("loop") is not None else (end_path is None)
         pingpong = bool(merged["pingpong"]) if merged.get("pingpong") is not None else (anim_mode == "i2v" and loop)
         frames = int(merged.get("frames", merged.get("animFrames", 25)))
         target_frames = int(merged.get("targetFrames", 16))
-        width = int(merged.get("width", merged.get("animWidth", 512)))
-        height = int(merged.get("height", merged.get("animHeight", 512)))
+        default_width, default_height = laptop_models.WAN_DEFAULT_SIZE if backend == laptop_models.WAN_BACKEND else (512, 512)
+        width = int(merged.get("width", merged.get("animWidth", default_width)))
+        height = int(merged.get("height", merged.get("animHeight", default_height)))
+        if backend == laptop_models.WAN_BACKEND:
+            width, height = laptop_models.wan_image_size(width, height)
+        cutout = str(merged.get("cutout", "birefnet"))
+        if backend == laptop_models.WAN_BACKEND and cutout == "birefnet" and not host_model.is_file():
+            cutout = "black"
+        default_bg_hex = "#000000" if backend == laptop_models.WAN_BACKEND and cutout == "black" else "#1B1E24"
         no_lightning = bool(merged["noLightning"]) if merged.get("noLightning") is not None else bool(merged.get("animNoLightning", False))
         steps = int(merged["steps"]) if merged.get("steps") is not None else (int(merged["animSteps"]) if merged.get("animSteps") is not None else (20 if no_lightning else 4))
         cfg = float(merged["cfg"]) if merged.get("cfg") is not None else (float(merged["animCfg"]) if merged.get("animCfg") is not None else (3.5 if no_lightning else 1.0))
@@ -4990,11 +5037,11 @@ def _batch_run_animations(
             "cell_size": int(merged.get("cellSize", 256)),
             "cols": int(merged.get("cols", 4)),
             "anchor": str(merged.get("anchor", "bottom-center")),
-            "cutout": str(merged.get("cutout", "birefnet")),
+            "cutout": cutout,
             "pad_margin": int(merged.get("padMargin", 12)),
             "pixel_art": int(merged.get("pixelArt", 0)),
             "pixel_colors": int(merged.get("pixelColors", 48)),
-            "bg_rgb": parse_hex_rgb(str(merged.get("bgHex", "#1B1E24"))),
+            "bg_rgb": parse_hex_rgb(str(merged.get("bgHex", default_bg_hex))),
             "seed": int(merged.get("seed", 9101)),
             "prompt": str(merged["prompt"]),
             "negative": str(merged.get("negative") or default_neg),
@@ -5037,11 +5084,7 @@ def _batch_run_animations(
                 str(merged.get("motionControl") or merged.get("motion_control") or "auto"),
             ),
             "facing": str(merged.get("facing") or "e").strip().lower(),
-            "video_backend": video_workflow_adapters.normalize_video_backend(
-                merged.get("videoBackend")
-                or merged.get("video_backend")
-                or ("custom_workflow" if (merged.get("customWorkflow") or merged.get("custom_workflow") or merged.get("videoWorkflowId") or merged.get("video_workflow_id")) else "wan2.2")
-            ),
+            "video_backend": backend,
             "video_workflow_id": str(merged.get("videoWorkflowId") or merged.get("video_workflow_id") or "").strip(),
             "custom_workflow": merged.get("customWorkflow") if isinstance(merged.get("customWorkflow"), dict) else (merged.get("custom_workflow") if isinstance(merged.get("custom_workflow"), dict) else None),
             "workflow_bindings": merged.get("workflowBindings") if isinstance(merged.get("workflowBindings"), dict) else (merged.get("workflow_bindings") if isinstance(merged.get("workflow_bindings"), dict) else None),
@@ -5051,7 +5094,7 @@ def _batch_run_animations(
                 if merged.get("sourceFps") is not None
                 else (float(merged["source_fps"]) if merged.get("source_fps") is not None else None)
             ),
-            "sync_audio": (
+            "sync_audio": backend != laptop_models.WAN_BACKEND and (
                 bool(merged["syncAudio"])
                 if "syncAudio" in merged
                 else (bool(merged["sync_audio"]) if "sync_audio" in merged else True)
@@ -5956,8 +5999,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--negative",
         default="camera pan, camera zoom, camera rotation, camera shake, morphing anatomy, melting armor, background texture change, flicker, motion blur, distortion, extra limbs, cropped frame",
     )
-    a.add_argument("--width", type=int, default=512)
-    a.add_argument("--height", type=int, default=512)
+    a.add_argument("--width", type=int, help="Working width (1280 on Lite, 512 on upstream by default)")
+    a.add_argument("--height", type=int, help="Working height (704 on Lite, 512 on upstream by default)")
     a.add_argument("--frames", type=int, default=17, help="Must be 4k + 1 (e.g. 17 -> 16 loop frames)")
     a.add_argument("--steps", type=int, default=None)
     a.add_argument("--cfg", type=float, default=None)
@@ -5971,7 +6014,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--cols", type=int, default=4)
     a.add_argument("--anchor", choices=["bottom-center", "center"], default="bottom-center")
     a.add_argument("--cutout", choices=["birefnet", "black", "none"], default="birefnet")
-    a.add_argument("--bg-hex", default="#1B1E24", help="Uniform matte backdrop color used during video synthesis")
+    a.add_argument("--bg-hex", help="Uniform matte backdrop color used during video synthesis")
     a.add_argument("--pad-margin", type=int, default=12)
     a.add_argument("--pixel-art", type=int, default=0)
     a.add_argument("--pixel-colors", type=int, default=48)
@@ -5985,7 +6028,7 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument(
         "--video-backend",
         default="wan2.2",
-        help="Local video backend: wan2.2 (default), minimax_h3 (video + synced audio), ltx_video, or custom_workflow",
+        help="Local video backend: wan2.2-5b (Lite default), wan2.2 (upstream default), minimax_h3, ltx_video, or custom_workflow",
     )
     a.add_argument(
         "--video-workflow",

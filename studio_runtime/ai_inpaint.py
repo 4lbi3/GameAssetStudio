@@ -236,7 +236,7 @@ def composite_inpainted_region(
     rgb_mix = np.where(a_mix > 1e-4, np.clip(pm_mix / np.maximum(a_mix, 1e-4), 0.0, 255.0), 0.0)
     blended = np.concatenate([rgb_mix, a_mix * 255.0], axis=2)
     out_arr[inside] = np.clip(np.round(blended[inside]), 0, 255).astype(np.uint8)
-    out_arr[out_arr[:, :, 3] == 0, :3] = 0
+    out_arr[inside & (out_arr[:, :, 3] == 0), :3] = 0
 
     outside_total = int(outside.sum())
     outside_changed = int((np.any(out_arr != o_arr, axis=2) & outside).sum())
@@ -270,7 +270,7 @@ def _extract_style_lora(style_lora: dict[str, Any] | None) -> tuple[str, float]:
     return lname, strength
 
 
-from studio_runtime import gpu_caps
+from studio_runtime import gpu_caps, laptop_models
 
 
 def _build_edit_unet_loader(quant: str) -> dict[str, Any]:
@@ -528,12 +528,22 @@ def _upload_png_bytes(base_url: str, png_bytes: bytes, upload_name: str) -> str:
 
 
 def _http_json(url: str, data: dict[str, Any] | None = None, timeout: int = 30) -> dict[str, Any]:
+    laptop_models.check_comfy_request(url, data)
     body = json.dumps(data).encode("utf-8") if data is not None else None
     req = urllib.request.Request(url, data=body, method="POST" if data is not None else "GET")
     if data is not None:
         req.add_header("Content-Type", "application/json")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def build_lite_reference_edit(refs, prompt, negative, seed, width, height, prefix):
+    from scripts.studio import build_flux2_fast_prompt
+
+    width, height = laptop_models.image_size(width, height)
+    if negative:
+        prompt = f"{prompt}. Avoid: {negative}."
+    return build_flux2_fast_prompt([ref for ref in refs if ref], prompt, seed, 4, width, height, prefix)
 
 
 def _free_comfy_memory(base_url: str, unload_models: bool = False) -> None:
@@ -710,7 +720,7 @@ def _extract_inpaint_alpha(
     matte_ref = np.array(MATTE_RGB, dtype=np.float32)
     dist = np.abs(arr_rgb - matte_ref).mean(axis=2)
 
-    biref_path = MODELS_DIR / "birefnet" / "BiRefNet-general-epoch_244.onnx"
+    biref_path = laptop_models.birefnet_path(MODELS_DIR)
     alpha_arr: np.ndarray | None = None
     if biref_path.is_file():
         try:
@@ -831,8 +841,9 @@ def run_qwen_masked_inpaint(
     crop_spr = orig_rgba.crop((cx0, cy0, cx1, cy1))
     crop_mask = hard_mask_u8[cy0:cy1, cx0:cx1]
     cw, ch = crop_spr.size
-    canvas_sz = 768
-    pad_box = 704 if skip_biref else 576
+    lite = laptop_models.active()
+    canvas_sz = 512 if lite else 768
+    pad_box = round(canvas_sz * (704 if skip_biref else 576) / 768)
     scale = min(pad_box / max(1, cw), pad_box / max(1, ch))
     nw = max(1, int(round(cw * scale)))
     nh = max(1, int(round(ch * scale)))
@@ -881,7 +892,10 @@ def run_qwen_masked_inpaint(
     ]))
 
     _release_cached_birefnet()
-    if _has_studio_batch_nodes(base_url):
+    if lite:
+        graph = build_lite_reference_edit([up_matte, up_mask, up_style_ref], full_prompt, full_neg,
+                                          seed, canvas_sz, canvas_sz, f"lite_inpaint_{tok}")
+    elif _has_studio_batch_nodes(base_url):
         pos_rel, neg_rel = _ensure_edit_cond_cached(
             base_url,
             matte_bytes,
@@ -919,7 +933,7 @@ def run_qwen_masked_inpaint(
         )
     res = _http_json(f"{base_url}/prompt", data={"prompt": graph, "client_id": uuid.uuid4().hex}, timeout=30)
     raw_out_768 = _wait_comfy_image(base_url, res["prompt_id"], timeout_s=240)
-    if (not skip_biref) and (MODELS_DIR / "birefnet" / "BiRefNet-general-epoch_244.onnx").is_file():
+    if (not skip_biref) and not lite and laptop_models.birefnet_path(MODELS_DIR).is_file():
         _free_comfy_memory(base_url, unload_models=True)
     rgba_768 = _extract_inpaint_alpha(raw_out_768, clean_prompt.lower(), skip_birefnet=skip_biref)
     cropped_back = rgba_768.crop((ox, oy, ox + nw, oy + nh)).resize((cw, ch), Image.Resampling.LANCZOS)

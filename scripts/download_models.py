@@ -483,6 +483,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--container", default="game-asset-studio", help="Docker container name for --in-docker.")
     p.add_argument("--models-dir", type=Path, default=ROOT_DIR / "models", help="Local destination models directory.")
+    p.add_argument("--laptop-file", action="append", metavar="ID", help="Install a specific file from the Lite catalog. Repeat to select several.")
     p.add_argument("--dry-run", action="store_true", help="Print selected files and total GB without downloading.")
     return p
 
@@ -498,11 +499,15 @@ def download_laptop(args):
         raise SystemExit("The laptop preset uses the native models directory.")
     if str(ROOT_DIR) not in sys.path:
         sys.path.insert(0, str(ROOT_DIR))
-    from studio_runtime.laptop_models import FILES
+    from studio_runtime.laptop_models import CORE_FILES, FILES
 
-    total = sum(spec.get("expected_bytes") or spec["estimated_bytes"] for spec in FILES.values())
-    print(f"Selected {len(FILES)} model files (about {format_size(total)}) [preset=laptop]")
-    for spec in FILES.values():
+    keys = list(dict.fromkeys(args.laptop_file or CORE_FILES))
+    if any(key not in FILES for key in keys):
+        raise SystemExit("Valid laptop file IDs: " + ", ".join(FILES))
+    total = sum(FILES[key].get("expected_bytes") or FILES[key]["estimated_bytes"] for key in keys)
+    print(f"Selected {len(keys)} model files (about {format_size(total)}) [preset=laptop]")
+    for key in keys:
+        spec = FILES[key]
         size = spec.get("expected_bytes") or spec["estimated_bytes"]
         estimate = " estimated" if "estimated_bytes" in spec else ""
         print(f"  {spec['rel_dest']} ({format_size(size)}{estimate})")
@@ -513,7 +518,7 @@ def download_laptop(args):
 
     async def install():
         library = LaptopLibrary(args.models_dir, args.models_dir / "audio")
-        for key in FILES:
+        for key in keys:
             library.start(key)
             await library.tasks[key]
             if library.jobs[key]["phase"] != "complete":
@@ -527,6 +532,8 @@ def download_laptop(args):
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.laptop_file and (args.target or args.in_docker or args.preset not in (None, "laptop")):
+        raise SystemExit("--laptop-file requires the native laptop preset.")
     if args.preset == "laptop" or (args.preset is None and args.target is None and not args.in_docker):
         return download_laptop(args)
     preset = args.preset if (args.preset or not args.target) else None

@@ -1,0 +1,9 @@
+aiohttp>=3.10,<4
+numpy
+Pillow
+scipy
+soundfile
+onnxruntime
+opencv-python-headless
+psutil; sys_platform == "win32"
+pywin32; sys_platform == "win32"

@@ -3520,6 +3520,27 @@ async function refreshAudioServiceStatus() {
     const r = await fetch("/api/audio/status");
     if (!r.ok) return;
     const d = await r.json();
+    for (const id of ["audioVoEngineSel", "avEngineSel"]) {
+      const liteVoice = document.querySelector(`#${id} option[value="qwen3_tts_lite"]`);
+      if (liteVoice) liteVoice.disabled = !d.engines?.qwen3_tts_lite?.installed;
+    }
+    const voices = d.engines?.qwen3_tts_lite;
+    for (const [ids, items] of [
+      [["audioVoLiteSpeaker", "avLiteSpeaker"], voices?.speakers],
+      [["audioVoLiteLanguage", "avLiteLanguage"], voices?.languages],
+    ]) {
+      if (!Array.isArray(items) || !items.length) continue;
+      for (const id of ids) {
+        const select = document.getElementById(id);
+        if (!select) continue;
+        const previous = select.value;
+        select.replaceChildren(...items.map(value => new Option(value, value)));
+        if (items.includes(previous)) select.value = previous;
+      }
+    }
+    const liteMusic = document.querySelector('#audioMusicEngineSel option[value="ace_step_lite"]');
+    if (liteMusic) liteMusic.disabled = !d.engines?.ace_step_lite?.installed;
+    updateLiteVoiceControls();
     if (d.reachable) {
       badge.textContent = `Audio Engine: Online (${d.loaded_model || "idle"})`;
       badge.className = "pill teal";
@@ -3747,6 +3768,8 @@ document.getElementById("audioToggleNewVoiceBtn")?.addEventListener("click", () 
 document.getElementById("avSaveBtn")?.addEventListener("click", async () => {
   const name = document.getElementById("avNameInput")?.value.trim() || "";
   if (!name) { showToast("Enter a voice identity name", "err"); return; }
+  const engine = document.getElementById("avEngineSel")?.value || "qwen3_tts_voicedesign";
+  const lite = engine === "qwen3_tts_lite";
   const proj = typeof getActiveProject === "function" ? getActiveProject() : null;
   const r = await fetch("/api/voice_identities", {
     method: "POST",
@@ -3754,9 +3777,11 @@ document.getElementById("avSaveBtn")?.addEventListener("click", async () => {
     body: JSON.stringify({
       name,
       characterId: document.getElementById("avCharSel")?.value || "",
-      engine: document.getElementById("avEngineSel")?.value || "qwen3_tts_voicedesign",
-      voiceDescription: document.getElementById("avDescInput")?.value.trim() || "",
-      defaultEmotion: document.getElementById("avDefEmotionSel")?.value || "neutral",
+      engine,
+      voiceDescription: lite ? "" : (document.getElementById("avDescInput")?.value.trim() || ""),
+      defaultEmotion: lite ? "neutral" : (document.getElementById("avDefEmotionSel")?.value || "neutral"),
+      speakerPreset: lite ? (document.getElementById("avLiteSpeaker")?.value || "Ryan") : undefined,
+      language: lite ? (document.getElementById("avLiteLanguage")?.value || "English") : undefined,
       defaultDspPreset: document.getElementById("avDefDspSel")?.value || "none",
       projectId: proj ? proj.id : "",
     }),
@@ -3786,16 +3811,42 @@ function _hydrateVoFormFromVoiceId(vid) {
     }
   };
   setVal("audioVoEngineSel", v.engine);
+  setVal("audioVoLiteSpeaker", v.speaker_preset);
+  setVal("audioVoLiteLanguage", v.language);
   setVal("audioVoEmotionSel", v.default_emotion);
   setVal("audioVoStyleInput", v.default_delivery_style || "");
   setVal("audioVoExagInput", v.default_exaggeration);
   setVal("audioVoCfgInput", v.default_cfg_weight);
   setVal("audioVoDspSel", v.default_dsp_preset);
+  updateLiteVoiceControls();
 }
 
 document.getElementById("audioVoiceSel")?.addEventListener("change", (e) => {
   _hydrateVoFormFromVoiceId(e.target.value);
 });
+
+function updateLiteVoiceControls() {
+  const lite = document.getElementById("audioVoEngineSel")?.value === "qwen3_tts_lite";
+  for (const id of ["audioVoLiteSpeakerRow", "audioVoLiteLangRow"]) {
+    const row = document.getElementById(id);
+    if (row) row.hidden = !lite;
+  }
+  for (const id of ["audioVoEmotionSel", "audioVoStyleInput", "audioVoExagInput", "audioVoCfgInput", "audioVoUseGpuChk"]) {
+    const control = document.getElementById(id);
+    if (control) control.disabled = lite;
+  }
+  const liteIdentity = document.getElementById("avEngineSel")?.value === "qwen3_tts_lite";
+  for (const id of ["avLiteSpeakerRow", "avLiteLangRow"]) {
+    const row = document.getElementById(id);
+    if (row) row.hidden = !liteIdentity;
+  }
+  for (const id of ["avDescInput", "avDefEmotionSel"]) {
+    const control = document.getElementById(id);
+    if (control) control.disabled = liteIdentity;
+  }
+}
+document.getElementById("audioVoEngineSel")?.addEventListener("change", updateLiteVoiceControls);
+document.getElementById("avEngineSel")?.addEventListener("change", updateLiteVoiceControls);
 
 document.getElementById("audioVoTagBar")?.addEventListener("click", (e) => {
   const btn = e.target.closest(".audio-vo-tag-btn");
@@ -3814,13 +3865,18 @@ document.getElementById("audioVoGenerateBtn")?.addEventListener("click", async (
   const proj = typeof getActiveProject === "function" ? getActiveProject() : null;
   const voiceId = document.getElementById("audioVoiceSel")?.value || "";
   const engine = document.getElementById("audioVoEngineSel")?.value || "qwen3_tts_voicedesign";
-  const emotion = document.getElementById("audioVoEmotionSel")?.value || "neutral";
-  const deliveryStyle = document.getElementById("audioVoStyleInput")?.value.trim() || "";
+  const lite = engine === "qwen3_tts_lite";
+  const emotion = lite ? "neutral" : (document.getElementById("audioVoEmotionSel")?.value || "neutral");
+  const deliveryStyle = lite ? "" : (document.getElementById("audioVoStyleInput")?.value.trim() || "");
   const exaggeration = Number(document.getElementById("audioVoExagInput")?.value || 0.5);
   const cfgWeight = Number(document.getElementById("audioVoCfgInput")?.value || 0.5);
   const dspPreset = document.getElementById("audioVoDspSel")?.value || "none";
   const variants = Number(document.getElementById("audioVoVariantsSel")?.value || 3);
-  const generateGpu = !!document.getElementById("audioVoUseGpuChk")?.checked;
+  const generateGpu = engine !== "qwen3_tts_lite" && !!document.getElementById("audioVoUseGpuChk")?.checked;
+  const liteOptions = lite ? {
+    speakerPreset: document.getElementById("audioVoLiteSpeaker")?.value || "Ryan",
+    language: document.getElementById("audioVoLiteLanguage")?.value || "English",
+  } : {};
 
   const lines = rawText.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   const isBatch = lines.length > 1 || (lines.length === 1 && /^[A-Za-z0-9_-]{2,32}:\s+/.test(lines[0]));
@@ -3829,6 +3885,7 @@ document.getElementById("audioVoGenerateBtn")?.addEventListener("click", async (
         name,
         voiceId,
         engine,
+        ...liteOptions,
         variants,
         generateGpu,
         projectId: proj ? proj.id : "",
@@ -3844,6 +3901,7 @@ document.getElementById("audioVoGenerateBtn")?.addEventListener("click", async (
         text: rawText,
         voiceId,
         engine,
+        ...liteOptions,
         emotion,
         deliveryStyle,
         exaggeration,

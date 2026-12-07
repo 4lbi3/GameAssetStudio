@@ -196,6 +196,7 @@ def export_audio_kit_pack(
             "filename_ogg": out_ogg_rel,
             "sha256_wav": sha_wav,
             "sha256_ogg": sha_ogg,
+            **({"model": take["model"]} if isinstance(take.get("model"), dict) else {}),
         })
 
     if not exported_cues:

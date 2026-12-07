@@ -15,9 +15,11 @@ STUDIO_ROOT = Path(__file__).resolve().parent.parent
 if str(STUDIO_ROOT) not in sys.path:
     sys.path.insert(0, str(STUDIO_ROOT))
 
-from studio_runtime import audio_kit, audio_post, audio_qa, resource_locks, voice_identity  # noqa: E402
+from studio_audio import ace_lite, qwen_lite  # noqa: E402
+from studio_runtime import audio_kit, audio_post, audio_qa, laptop_models, resource_locks, voice_identity  # noqa: E402
 
 _PROCEDURAL_ENGINES = {"procedural_synth", "procedural_vo", "procedural_music"}
+_LITE_PROVENANCE = {qwen_lite.ENGINE: qwen_lite.PROVENANCE, ace_lite.ENGINE: ace_lite.PROVENANCE}
 
 
 def default_http_post_json(url: str, payload: dict[str, Any], timeout_s: float = 30.0) -> dict[str, Any]:
@@ -53,6 +55,15 @@ def run_audio_kit_generation(
     kit = audio_kit.get_audio_kit(audio_kits_root, kit_id)
     if kit is None:
         raise FileNotFoundError(f"Audio kit not found: {kit_id}")
+    category = str(kit.get("category") or "sfx").strip().lower()
+    engine = str(kit.get("engine") or "stable_audio_open_small").strip().lower()
+    fallback_engine = {"sfx": "procedural_synth", "vo": "procedural_vo", "music": "procedural_music",
+                       "ambient": "procedural_music"}.get(category, "procedural_synth")
+    if laptop_models.active():
+        if engine not in laptop_models.LITE_AUDIO_ENGINES[fallback_engine]:
+            raise ValueError(f"Audio engine {engine} is unavailable in laptop-6gb")
+        if engine in _LITE_PROVENANCE and not laptop_models.is_local_http(audio_url):
+            raise ValueError("laptop-6gb neural audio requires the local Audio Studio service")
 
     kit_dir = audio_kit.safe_audio_dir(audio_kits_root, kit_id)
     raw_dir = kit_dir / "_raw"
@@ -66,9 +77,12 @@ def run_audio_kit_generation(
         kit["error"] = None
         kit = audio_kit.save_audio_kit_raw(audio_kits_root, kit)
 
-    category = str(kit.get("category") or "sfx").strip().lower()
-    engine = str(kit.get("engine") or "stable_audio_open_small").strip().lower()
-    use_gpu_http = (not offline) and bool(kit.get("generate_gpu", True)) and engine not in _PROCEDURAL_ENGINES
+    lite_tts = engine == qwen_lite.ENGINE
+    lite_provenance = _LITE_PROVENANCE.get(engine)
+    lite_audio = lite_provenance is not None
+    use_gpu_http = not offline and not lite_audio and bool(kit.get("generate_gpu", True)) and engine not in _PROCEDURAL_ENGINES
+    use_audio_http = use_gpu_http or (lite_audio and not offline)
+    allow_fallback = allow_procedural_fallback and not lite_audio
     cues = list(kit.get("cues") or [])
     variants = max(1, min(8, int(kit.get("variants") or 1)))
     base_seed = int(kit.get("seed") or 4201)
@@ -76,20 +90,13 @@ def run_audio_kit_generation(
     cfg_scale = float(kit.get("cfg_scale") or 5.0)
     neg = str(kit.get("negative_prompt") or "")
 
-    fallback_engine = {
-        "sfx": "procedural_synth",
-        "vo": "procedural_vo",
-        "music": "procedural_music",
-        "ambient": "procedural_music",
-    }.get(category, "procedural_synth")
-
     used_engines: list[str] = []
     generated_takes: list[dict[str, Any]] = []
     audio_base = audio_url.rstrip("/")
     comfy_base = comfy_url.rstrip("/")
 
     prev_sigterm = None
-    if use_gpu_http:
+    if use_audio_http:
         def _sigterm_unload(_signum: int, _frame: Any) -> None:
             try:
                 http_post_fn(f"{audio_base}/unload", {}, 5.0)
@@ -102,6 +109,8 @@ def run_audio_kit_generation(
             prev_sigterm = None
 
     try:
+        if lite_provenance and offline:
+            raise ValueError("Lite audio requires the local Audio Studio service. Choose a procedural engine for in-process offline generation.")
         if use_gpu_http:
             _stage("free_comfy", f"Requesting ComfyUI VRAM release at {comfy_base}/free")
             try:
@@ -128,11 +137,12 @@ def run_audio_kit_generation(
             c_emotion = str(cue.get("emotion") or kit.get("emotion") or (voice_obj or {}).get("default_emotion") or "neutral").strip().lower()
 
             raw_files: list[dict[str, Any]] = []
-            if use_gpu_http:
+            model_provenance = {}
+            if use_audio_http:
                 if category == "vo":
                     endpoint = "/generate/tts"
                     ref_wav_abs = ""
-                    if voice_obj and voice_obj.get("reference_wav_rel"):
+                    if not lite_tts and voice_obj and voice_obj.get("reference_wav_rel"):
                         cand = voice_identity.safe_voice_asset_path(voices_root, c_voice_id, str(voice_obj["reference_wav_rel"]))
                         if cand.is_file():
                             ref_wav_abs = str(cand)
@@ -147,13 +157,13 @@ def run_audio_kit_generation(
                         "exaggeration": float(cue.get("exaggeration") or (voice_obj or {}).get("default_exaggeration") or 0.5),
                         "cfg_weight": float(cue.get("cfg_weight") or (voice_obj or {}).get("default_cfg_weight") or 0.5),
                         "reference_wav_path": ref_wav_abs,
-                        "reference_text": str((voice_obj or {}).get("reference_text") or ""),
+                        "reference_text": "" if lite_tts else str((voice_obj or {}).get("reference_text") or ""),
                         "seed": cue_seed,
                         "variants": variants,
                         "out_dir": str(raw_dir),
                         "base_name": cue_id,
                         "auto_unload": is_last,
-                        "allow_procedural_fallback": allow_procedural_fallback,
+                        "allow_procedural_fallback": allow_fallback,
                     }
                 elif category in ("music", "ambient"):
                     endpoint = "/generate/music"
@@ -171,7 +181,7 @@ def run_audio_kit_generation(
                         "out_dir": str(raw_dir),
                         "base_name": cue_id,
                         "auto_unload": is_last,
-                        "allow_procedural_fallback": allow_procedural_fallback,
+                        "allow_procedural_fallback": allow_fallback,
                     }
                 else:
                     endpoint = "/generate/sfx"
@@ -187,15 +197,27 @@ def run_audio_kit_generation(
                         "out_dir": str(raw_dir),
                         "base_name": cue_id,
                         "auto_unload": is_last,
-                        "allow_procedural_fallback": allow_procedural_fallback,
+                        "allow_procedural_fallback": allow_fallback,
                     }
                 try:
-                    resp = http_post_fn(f"{audio_base}{endpoint}", req_body, 240.0)
+                    timeout = 120.0 + 210.0 * variants if lite_provenance else 240.0
+                    resp = http_post_fn(f"{audio_base}{endpoint}", req_body, timeout)
                     raw_files = list(resp.get("files") or [])
+                    if lite_provenance:
+                        if resp.get("engine") != engine or not raw_files or any(
+                            resp.get(key) != value for key, value in lite_provenance.items()
+                        ):
+                            raise RuntimeError(f"Audio Studio did not return takes from the pinned {engine} snapshot.")
+                        model_provenance = dict(lite_provenance)
+                        if engine == ace_lite.ENGINE:
+                            runtime_sha256 = str(resp.get("runtime_sha256") or "")
+                            if len(runtime_sha256) != 64:
+                                raise RuntimeError("Audio Studio omitted the ACE-Step Lite runtime digest.")
+                            model_provenance["runtime_sha256"] = runtime_sha256
                     if resp.get("engine"):
                         cue_engine = str(resp["engine"])
                 except Exception as exc:
-                    if not allow_procedural_fallback:
+                    if not allow_fallback:
                         raise
                     print(f"WARN: studio-audio unavailable ({exc}); falling back to {fallback_engine}", flush=True)
                     cue_engine = fallback_engine
@@ -278,6 +300,8 @@ def run_audio_kit_generation(
                     "review_state": "pending",
                     "qa": qa_res,
                 }
+                if model_provenance:
+                    take_entry["model"] = model_provenance
                 if category == "vo":
                     take_entry["voice_id"] = c_voice_id
                     take_entry["emotion"] = c_emotion
@@ -329,8 +353,8 @@ def run_audio_kit_generation(
                 signal.signal(signal.SIGTERM, prev_sigterm)
             except Exception:
                 pass
-        if use_gpu_http:
-            _stage("unload_audio", f"Ensuring audio GPU unload at {audio_base}/unload")
+        if use_audio_http:
+            _stage("unload_audio", f"Releasing the Audio Studio model at {audio_base}/unload")
             try:
                 http_post_fn(f"{audio_base}/unload", {}, 10.0)
             except Exception:
@@ -352,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--audio-url",
-        default=os.environ.get("AUDIO_SERVICE_URL", "http://studio-audio:8192"),
+        default=os.environ.get("AUDIO_SERVICE_URL", "http://127.0.0.1:8192" if laptop_models.active() else "http://studio-audio:8192"),
         help="Internal studio-audio URL",
     )
     parser.add_argument(

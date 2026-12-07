@@ -7,7 +7,7 @@
   "cfg": 1.0,
   "width": 512,
   "height": 512,
-  "cutout": "black_flood",
+  "cutout": "birefnet",
   "anchor": "bottom-center",
   "exportSize": 512,
   "padMargin": 16,

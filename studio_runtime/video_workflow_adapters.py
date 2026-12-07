@@ -42,6 +42,7 @@ BUNDLED_WORKFLOWS_DIR = STUDIO_ROOT / "workflows" / "video"
 
 VALID_VIDEO_BACKENDS: tuple[str, ...] = (
     "wan2.2",
+    "wan2.2-5b",
     "minimax_h3",
     "ltx_video",
     "custom_workflow",
@@ -51,6 +52,7 @@ BACKEND_ALIASES: dict[str, str] = {
     "": "wan2.2",
     "wan": "wan2.2",
     "wan2.2": "wan2.2",
+    "wan2.2-5b": "wan2.2-5b",
     "wan22": "wan2.2",
     "wan_2_2": "wan2.2",
     "h3": "minimax_h3",
@@ -1404,6 +1406,20 @@ def build_pluggable_video_prompt(
     norm_backend = normalize_video_backend(backend)
     if source_fps is not None and (float(source_fps) <= 0.0 or float(source_fps) > 240.0):
         raise ValueError(f"Invalid source_fps={source_fps}; must be between 0 and 240.")
+    if norm_backend == "wan2.2-5b":
+        from studio_runtime import laptop_models
+        from studio_runtime.lite_wan import build_lite_wan_prompt
+
+        if end_uploaded or workflow_id or custom_workflow or workflow_bindings or model_overrides:
+            raise ValueError("Wan 2.2 5B accepts a single start image and uses the Studio Lite workflow.")
+        work_w, work_h = laptop_models.wan_image_size(width, height)
+        frame_count = min(17, max(5, 1 + 4 * ((frames - 1) // 4)))
+        native_fps = 24.0
+        graph = build_lite_wan_prompt(prompt_text, seed, start_image=start_uploaded, negative=negative_text,
+                                      width=work_w, height=work_h, frames=frame_count, steps=20, fps=native_fps,
+                                      filename_prefix=output_prefix, save_frames=True,
+                                      cuda_decode=laptop_models.wan_cuda_decode())
+        return graph, {"backend": norm_backend, "source_fps": native_fps, "binding": {"source_fps": native_fps}}
     caps = probe_comfy_video_capabilities(base_url, object_info_override=object_info_override)
     obj_info = caps.get("object_info") if isinstance(caps.get("object_info"), dict) else {}
 
