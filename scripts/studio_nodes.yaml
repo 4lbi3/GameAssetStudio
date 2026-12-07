@@ -1,0 +1,3 @@
+game_asset_studio:
+  base_path: ..
+  custom_nodes: custom_nodes

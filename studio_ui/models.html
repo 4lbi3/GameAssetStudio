@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Libreria modelli · GameAssetStudio</title>
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/models.css">
+  <script defer src="/static/js/models.js"></script>
+</head>
+<body>
+  <main>
+    <header><span class="brand">GameAssetStudio</span><a class="primary" href="/">Apri Studio →</a></header>
+    <h1>Libreria modelli</h1>
+    <p>Scegli i modelli per le funzioni che vuoi usare. Puoi già importare sprite, modificarli nel Workbench e creare audio procedurale.</p>
+    <div class="toolbar">
+      <label>Categoria <select id="group"><option value="">Tutte</option><option>Immagini</option><option>Video</option><option>Audio</option></select></label>
+      <label>Cerca <input type="search" id="search" placeholder="Nome o funzione"></label>
+      <span id="summary"></span>
+    </div>
+    <p id="notice" role="status">Lettura del catalogo locale…</p>
+    <div id="rows"></div>
+    <template id="row">
+      <article>
+        <div class="description"><h2></h2><p class="usage"></p><details><summary>File e dettagli</summary><code></code><p class="license"></p></details></div>
+        <div class="storage"><strong class="status"></strong><span class="size"></span><span class="local"></span><progress hidden></progress><span class="error"></span></div>
+        <div class="actions"><button type="button" class="check">Verifica dimensione</button><button type="button" class="download">Scarica</button></div>
+      </article>
+    </template>
+  </main>
+</body>
+</html>

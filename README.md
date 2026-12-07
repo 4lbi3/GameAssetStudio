@@ -8,6 +8,18 @@
 [![Engines: Godot 4 | Unity | LDtk | Tiled | Aseprite](https://img.shields.io/badge/Exports-Godot%204%20%7C%20Unity%20%7C%20LDtk%20%7C%20Tiled-478cbf.svg)](#engine-exports--godot-4-live-sync)
 [![MCP Tools: 126](https://img.shields.io/badge/MCP%20Tools-126%20Stdio-blueviolet.svg)](studio_mcp/README.md)
 
+## What this fork changes
+
+The sprite, animation, audio and engine export tools come from [JaySpiffy/GameAssetStudio](https://github.com/JaySpiffy/GameAssetStudio). The original quickstart uses Docker Compose. This fork adds a native Python launcher for the Studio UI, API and procedural audio, with the option to start a local ComfyUI backend in the same terminal session.
+
+On Windows, run `.\Start-Studio.bat` from PowerShell after setup. The launcher stays in the foreground and stops the services it started when you press Ctrl+C or close PowerShell. Linux and macOS use `./start-studio.sh`. The native workflow has been tested on Linux with a CPU backend. [Native setup and launch instructions](#start-natively-from-a-terminal)
+
+**Goals for the laptop model preset**
+
+- **6 GB VRAM.** The target is local generation on an RTX 3060 Laptop. The current starter preset targets 12 GB or more. Validation on the 6 GB GPU is pending.
+- **Smaller downloads.** Upstream already supports GGUF quantization. Its starter preset lists 36.60 GiB of weights in a download dry run. The fork aims to reduce that total with a smaller selection of quantized models.
+- **Commercial use in the European Union.** The code carries the MIT license. The planned preset will require permissive terms for every included weight, including encoders, adapters and quantized derivatives. Selection and license review are pending. [Model and audio licenses](#model--audio-licenses)
+
 ![Game Asset Studio Create Hub](docs/evidence/slice18_ui_redesign/01_create_hub_hero_and_cards.png)
 
 <table>
@@ -56,54 +68,57 @@ Most AI game-art scripts stop at generating raw square PNGs. **Game Asset Studio
 
 ---
 
+## Start natively from a terminal
+
+Install Python 3.12 and put FFmpeg (including ffprobe) on your PATH. From the project directory, set up the Studio Python environment once.
+
+**Windows PowerShell**
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\Start-Studio.bat
+```
+
+**Linux and macOS**
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+./start-studio.sh
+```
+
+The launcher opens the local model library at **http://127.0.0.1:8190/models**. Each entry shows its purpose, local status and disk usage. Audio snapshot sizes come from the publisher’s file metadata when reachable. Only **Scarica** starts a weight download. The library shows queued transfers, progress and retries, and checks file sizes before marking a model available. Gated audio repositories may require accepting the publisher’s terms and setting `HF_TOKEN` before launch.
+
+Choose **Apri Studio** at any time to use installed features, sprite import, editing or procedural audio. Reopen **Model library** from the Studio sidebar. Pass `--no-browser` to print the URL when running headless.
+The foreground launcher runs the UI/API and procedural Audio Studio together. Keep the terminal open while using them. Press **Ctrl+C** for a normal shutdown. Closing the PowerShell window also ends the services and their child processes. To launch directly from an activated environment, run `python scripts/start_studio.py`.
+
+### Image and video generation with native ComfyUI
+
+For local neural generation, install a native ComfyUI checkout with its Python dependencies and a PyTorch build for your NVIDIA driver. Install ComfyUI-GGUF and its requirements into that same ComfyUI environment for GGUF weights. The revisions used by this project are ComfyUI `cdbb7ff516edcaca402a13e6ce9f28dbed743c0b` and ComfyUI-GGUF `6ea2651e7df66d7585f6ffee804b20e92fb38b8a`. [ComfyUI installation](https://github.com/comfyanonymous/ComfyUI#manual-install-windows-linux) · [ComfyUI-GGUF installation](https://github.com/city96/ComfyUI-GGUF#installation)
+
+Launch the backend in the same terminal session. Substitute your installed paths.
+
+```powershell
+.\Start-Studio.bat --comfy-dir "C:\AI\ComfyUI" --comfy-python "C:\AI\ComfyUI\.venv\Scripts\python.exe"
+```
+
+To reuse these paths on subsequent launches, set the environment variables `COMFYUI_DIR` and `COMFYUI_PYTHON`. On Linux and macOS the shell launcher accepts the same flags. The launcher passes the Studio `models/`, `input/`, `output/` and custom-node paths to ComfyUI, and starts it on port 8188 with `--lowvram`. For a CPU-only backend, add `--comfy-cpu`. For an independently managed backend, set `COMFYUI_URL` before starting Studio. Workflows that exchange intermediate files need shared input and output directories. GPU audio engines also require their respective native packages and weights. Procedural audio works with the base installation.
+
+The downloader writes weights to `models/` by default. Inspect the size of a preset with `python scripts/download_models.py --preset starter --dry-run` and review its model licenses before downloading. The existing `starter` preset targets GPUs with at least 12 GB VRAM. Generation on the 6 GB RTX 3060 Laptop still needs hardware validation.
+
 ## Hardware & Compatibility
 
 Game Asset Studio **automatically detects your GPU architecture** at runtime ([`studio_runtime/gpu_caps.py`](studio_runtime/gpu_caps.py)):
 
-| Setup | Recommended Mode | How It Runs |
+| Hardware | Optional Docker configuration | Generation backend |
 | --- | --- | --- |
 | **NVIDIA RTX 50-Series (16 GB+ VRAM)** *(e.g. RTX 5070 Ti, 5080, 5090)* | `docker-compose.yml` + `--preset blackwell` | Native Blackwell `NVFP4` UNETs + selective `SageAttention 2.2` (`sm_120`). |
 | **NVIDIA RTX 30 / 40-Series (16–24 GB VRAM)** *(e.g. RTX 3090, 4060 Ti 16GB, 4070 Ti Super, 4080, 4090)* | `docker-compose.yml` + `--preset starter` | Auto-falls back to `ComfyUI-GGUF` (`Q4_K_M` / `Q6_K`) + `FP8` Wan 2.2 + `SageAttention 2.2` (`sm_86`/`sm_89`). |
 | **NVIDIA 12 GB VRAM / 16–32 GB Host RAM** *(e.g. RTX 3060 12GB, 4070)* | `docker-compose.yml` + `docker-compose.lite.yml` + `--preset starter` | Lower container RAM/SHM caps & `--reserve-vram 2.0` for `Q4_K_M` stills, pose kits, worlds, UI, and procedural/timeline tools. |
 | **macOS / AMD GPU / Low-VRAM Laptop** | `docker-compose.remote.yml` | Runs `studio-ui`, Refine Workbench, Godot/Unity exporters, and all 126 MCP tools locally on CPU while pointing `COMFYUI_URL` to a RunPod / cloud / LAN ComfyUI server. |
 
-> **Note:** Local neural generation requires **Windows (WSL2 Docker Desktop) or Linux** with NVIDIA Container Toolkit (`12 GB+` VRAM for stills/edits; `16 GB+` VRAM recommended for local `Wan 2.2 14B` animations).
-
----
-
-## Quickstart (3 Commands)
-
-### 1. Build & Start the Studio Stack
-```bash
-# Standard 16 GB+ VRAM & 64 GB RAM stack (ComfyUI :8188 | Studio UI :8190 | Audio Studio :8192):
-docker compose up -d --build
-
-# Or on 12 GB VRAM / 16-32 GB RAM PCs:
-docker compose -f docker-compose.yml -f docker-compose.lite.yml up -d --build
-```
-*(To skip compiling `SageAttention` C++/CUDA kernels for a faster initial image build, pass `--build-arg INSTALL_SAGEATTN2=0`.)*
-
-### 2. Download Commercial-Safe Model Weights (Cross-Platform Python)
-[`scripts/download_models.py`](scripts/download_models.py) uses only the Python 3 standard library, supports HTTP resume, and downloads directly into the fast Docker `ext4` model volume:
-
-```bash
-# RTX 30 / 40 / 50 Universal Starter Pack (~37 GB — stills, edits, pose kits, cutouts):
-python scripts/download_models.py --preset starter --in-docker
-
-# OR RTX 50-Series Native Blackwell FP4 Pack (~35 GB):
-python scripts/download_models.py --preset blackwell --in-docker
-
-# Optional: Add Wan 2.2 14B Sprite & VFX Animation Suite (+35 GB, Apache 2.0):
-python scripts/download_models.py --preset anim --in-docker
-
-# Optional: Add MiniMax H3 Video + Synced 32 kHz Stereo Audio Suite (+39 GB, 16 GB+ VRAM / 64 GB RAM; verify MiniMax H3 license terms):
-python scripts/download_models.py --preset minimax_h3 --in-docker
-```
-
-### 3. Open the Studio
-Visit **http://127.0.0.1:8190** (or use `Start-Studio.cmd` / `Stop-Studio.cmd` on Windows, `./start-studio.sh` / `./stop-studio.sh` on Linux/macOS).
-
----
+For the optional container deployment, run `docker compose up -d --build` and stop it with `docker compose down`.
 
 ## Engine Exports & Godot 4 Live Sync
 
@@ -171,4 +186,4 @@ Game Asset Studio's codebase is **MIT licensed** ([`LICENSE`](LICENSE)). Upstrea
 ## Troubleshooting
 - **WSL2 RAM OOM (`exit 137`):** Use `docker-compose.lite.yml` on 16–32 GB RAM machines, or ensure host Python has `onnxruntime` installed when invoking `scripts/studio.py` directly on Windows.
 - **Interactive GPU Conflicts (`409 Conflict`):** Live Workbench AI inpaint/upscale previews return `409` while a batch queue job holds the GPU so cached diffusion weights aren't evicted mid-batch.
-- **Freeing VRAM for Game Testing:** Run `Stop-Studio.cmd` / `./stop-studio.sh` (`docker compose down`), or unload audio models via the Audio Studio toolbar.
+- **Freeing VRAM for Game Testing:** Press Ctrl+C in the terminal running Studio, or unload audio models via the Audio Studio toolbar.

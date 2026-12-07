@@ -2610,6 +2610,9 @@ def cutout_birefnet_docker(
         subprocess.run(cmd, check=True)
         return out_path
 
+    if os.environ.get("STUDIO_NATIVE", "1") != "0":
+        raise RuntimeError(f"Native cutout requires onnxruntime and the BiRefNet model at {host_model}")
+
     free_comfy_memory(base_url.rstrip("/"), unload_models=True)
     stage_dir = STUDIO_ROOT / "output" / "_cutout_stage"
     stage_dir.mkdir(parents=True, exist_ok=True)
@@ -3080,6 +3083,8 @@ def cmd_animate(args: argparse.Namespace) -> int:
                 "--model", str(host_model),
                 *common_args,
             ]
+        elif os.environ.get("STUDIO_NATIVE", "1") != "0":
+            raise RuntimeError(f"Native animation packing requires onnxruntime and, for BiRefNet, {host_model}")
         else:
             free_comfy_memory(base_url, unload_models=True)
             c_raw = f"/workspace/ComfyUI/output/_anim_stage/{token}/raw"

@@ -36,6 +36,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 STUDIO_ROOT = Path(__file__).resolve().parent.parent
 if str(STUDIO_ROOT) not in sys.path:
     sys.path.insert(0, str(STUDIO_ROOT))
+from studio_ui.model_library import ModelLibrary, MODEL_SPECS
 from studio_runtime import (  # noqa: E402
     ai_inpaint,
     ai_outpaint_upscale,
@@ -2135,7 +2136,7 @@ class StudioState:
                                         "log_tail": [],
                                     }
                                 await self.broadcast("job", self.job)
-                                cmd_a = ["python3", "-u", str(GENERATE_DIRECTIONAL_PY), *bit["extra_args"], "--stage-only", "a"]
+                                cmd_a = [sys.executable, "-u", str(GENERATE_DIRECTIONAL_PY), *bit["extra_args"], "--stage-only", "a"]
                                 await self._monitor_subprocess(bit["job_id"], cmd_a, keep_running=True)
                                 if self.job.get("stage") == "cancelled":
                                     now_c = time.time()
@@ -2220,7 +2221,7 @@ class StudioState:
                                         "log_tail": [],
                                     }
                                 await self.broadcast("job", self.job)
-                                cmd_b = ["python3", "-u", str(GENERATE_DIRECTIONAL_PY), *bit["extra_args"], "--stage-only", "b"]
+                                cmd_b = [sys.executable, "-u", str(GENERATE_DIRECTIONAL_PY), *bit["extra_args"], "--stage-only", "b"]
                                 await self._monitor_subprocess(bit["job_id"], cmd_b, keep_running=True)
                                 async with self.job_lock:
                                     bit["ended_at"] = time.time()
@@ -2394,17 +2395,17 @@ class StudioState:
                         "ui_kit", "world_kit", "vfx_kit", "vfx_kit_batch", "audio_kit", "directional_character", "modular_character"
                     )
                     if next_item["kind"] == "ui_kit":
-                        cmd = ["python3", "-u", str(GENERATE_UI_KIT_PY), *next_item["extra_args"]]
+                        cmd = [sys.executable, "-u", str(GENERATE_UI_KIT_PY), *next_item["extra_args"]]
                     elif next_item["kind"] == "world_kit":
-                        cmd = ["python3", "-u", str(GENERATE_WORLD_KIT_PY), *next_item["extra_args"]]
+                        cmd = [sys.executable, "-u", str(GENERATE_WORLD_KIT_PY), *next_item["extra_args"]]
                     elif next_item["kind"] in ("vfx_kit", "vfx_kit_batch"):
-                        cmd = ["python3", "-u", str(GENERATE_VFX_KIT_PY), *next_item["extra_args"]]
+                        cmd = [sys.executable, "-u", str(GENERATE_VFX_KIT_PY), *next_item["extra_args"]]
                     elif next_item["kind"] == "audio_kit":
-                        cmd = ["python3", "-u", str(GENERATE_AUDIO_KIT_PY), *next_item["extra_args"]]
+                        cmd = [sys.executable, "-u", str(GENERATE_AUDIO_KIT_PY), *next_item["extra_args"]]
                     elif next_item["kind"] == "directional_character":
-                        cmd = ["python3", "-u", str(GENERATE_DIRECTIONAL_PY), *next_item["extra_args"]]
+                        cmd = [sys.executable, "-u", str(GENERATE_DIRECTIONAL_PY), *next_item["extra_args"]]
                     elif next_item["kind"] == "modular_character":
-                        cmd = ["python3", "-u", str(GENERATE_MODULAR_CHAR_PY), *next_item["extra_args"]]
+                        cmd = [sys.executable, "-u", str(GENERATE_MODULAR_CHAR_PY), *next_item["extra_args"]]
                     else:
                         batch_args = [
                             next_item["manifest_path"],
@@ -2412,7 +2413,7 @@ class StudioState:
                             "--summary-out", next_item["summary_path"],
                             *next_item["extra_args"],
                         ]
-                        cmd = ["python3", "-u", str(STUDIO_PY), "batch", *batch_args]
+                        cmd = [sys.executable, "-u", str(STUDIO_PY), "batch", *batch_args]
 
                     ran_warm = False
                     if is_studio_batch:
@@ -3883,6 +3884,38 @@ async def _origin_csrf_middleware(req: web.Request, handler: Any) -> web.StreamR
 
 def build_app(state: StudioState) -> web.Application:
     routes = web.RouteTableDef()
+
+    library = ModelLibrary(MODELS_DIR, Path(os.environ.get("AUDIO_MODELS_DIR", str(MODELS_DIR / "audio"))))
+
+    @routes.get("/models")
+    async def model_page(_req: web.Request) -> web.StreamResponse:
+        response = web.FileResponse(UI_DIR / "models.html", headers={"Cache-Control": "no-cache"})
+        response.set_cookie(HUMAN_SESSION_COOKIE, HUMAN_SESSION_SECRET, path="/", httponly=True, samesite="Strict")
+        return response
+
+    @routes.get("/api/model-library")
+    async def model_inventory(_req: web.Request) -> web.Response:
+        rows = await asyncio.to_thread(library.inventory)
+        return web.json_response({"models": rows, "jobs": library.jobs}, headers={"Cache-Control": "no-store"})
+
+    @routes.post("/api/model-library/{key}/{action}")
+    async def model_action(req: web.Request) -> web.Response:
+        if req.content_type != "application/json" or not hmac.compare_digest(
+            req.cookies.get(HUMAN_SESSION_COOKIE, ""), HUMAN_SESSION_SECRET
+        ):
+            raise web.HTTPForbidden(text="Apri la libreria modelli per continuare.")
+        key, action = req.match_info["key"], req.match_info["action"]
+        if action == "download" and (key in library.visual or key in MODEL_SPECS):
+            library.start(key)
+            return web.json_response({"ok": True}, status=202)
+        if action == "size" and key in MODEL_SPECS:
+            try:
+                async with library.session() as session:
+                    manifest = await library.fetch_manifest(key, session)
+                return web.json_response({"bytes": sum(manifest["files"].values())})
+            except (aiohttp.ClientError, OSError, ValueError, KeyError, TypeError) as exc:
+                return web.json_response({"error": library.error_message(exc)}, status=502)
+        raise web.HTTPNotFound()
 
     def _parse_wait_for_gpu_s(body: dict[str, Any]) -> float:
         raw = body.get("waitForGpuS") if "waitForGpuS" in body else body.get("wait_for_gpu_s", 0)
@@ -10832,6 +10865,7 @@ def build_app(state: StudioState) -> web.Application:
             state.queue_event.set()
 
     async def on_cleanup(_app: web.Application) -> None:
+        await library.close()
         for t in state.tasks:
             t.cancel()
         await state._terminate_warm_worker()
@@ -10854,7 +10888,15 @@ def main() -> None:
     VOICE_IDENTITIES_ROOT.mkdir(parents=True, exist_ok=True)
     state = StudioState()
     app = build_app(state)
-    web.run_app(app, host="0.0.0.0", port=STUDIO_PORT, access_log=None)
+    def listening(message: str) -> None:
+        print(message, flush=True)
+        if os.environ.get("STUDIO_OPEN_MODEL_LIBRARY") == "1":
+            import webbrowser
+            url = f"http://127.0.0.1:{STUDIO_PORT}/models"
+            threading.Thread(target=webbrowser.open_new_tab, args=(url,), daemon=True).start()
+
+    web.run_app(app, host=os.environ.get("STUDIO_BIND_HOST", "0.0.0.0"), port=STUDIO_PORT,
+                access_log=None, print=listening)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,3 @@
 #!/usr/bin/env bash
-set -euo pipefail
-cd "$(dirname "$0")"
-echo "Stopping Game Asset Studio and releasing GPU VRAM..."
-docker compose down
+echo "Press Ctrl+C in the terminal running Studio."
+echo "For the optional Compose deployment, run docker compose down in the project directory."

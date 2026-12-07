@@ -186,7 +186,7 @@ def _safe_name(raw: str, fallback: str = "audio") -> str:
 
 
 def _dir_has_weights(path: Path) -> bool:
-    if not path.is_dir():
+    if not path.is_dir() or (path / ".studio-installing").exists():
         return False
     for pat in ("*.safetensors", "*.bin", "*.pt", "*.pth", "*.ckpt", "model_config.json", "config.json"):
         if any(path.glob(pat)):
@@ -994,7 +994,7 @@ def build_audio_app(manager: AudioEngineManager | None = None) -> web.Applicatio
 
 def main() -> None:
     app = build_audio_app()
-    web.run_app(app, host="0.0.0.0", port=AUDIO_PORT, access_log=None)
+    web.run_app(app, host=os.environ.get("STUDIO_BIND_HOST", "0.0.0.0"), port=AUDIO_PORT, access_log=None)
 
 
 if __name__ == "__main__":

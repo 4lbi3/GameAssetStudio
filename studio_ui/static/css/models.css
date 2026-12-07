@@ -1,0 +1,30 @@
+main { max-width: 1160px; margin: auto; padding: 20px clamp(16px, 4vw, 52px) 60px; }
+header, .toolbar, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+header { justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 16px; }
+.brand { font-weight: 700; font-size: 17px; }
+h1 { margin: 36px 0 6px; font-size: clamp(30px,5vw,46px); line-height: 1.15; }
+h1 + p { max-width: 72ch; color: var(--muted); font-size: 16px; }
+.toolbar { margin: 24px 0 16px; }
+.toolbar label { display: grid; gap: 4px; color: var(--muted); }
+#summary { margin: auto 0 0 auto; color: var(--muted); }
+input, select, button, .primary { background: var(--panel); border: 1px solid var(--line-strong); border-radius: 8px; padding: 8px 12px; }
+button, .primary { cursor: pointer; font-weight: 600; }
+button:hover, .primary:hover { border-color: var(--accent); }
+.primary, .download { background: var(--cobalt); color: white; }
+button:disabled { opacity: .6; cursor: wait; }
+article { display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, .34fr) 155px; gap: 18px; align-items: start; padding: 18px; margin: 8px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-elev); }
+h2 { font-size: 16px; margin: 0; }
+.usage, .license { color: var(--muted); margin: 4px 0 8px; }
+details { color: var(--muted); }
+summary { cursor: pointer; width: fit-content; }
+code { display: block; overflow-wrap: anywhere; padding: 6px 0; }
+.storage { display: grid; gap: 3px; }
+.status { color: var(--muted); }
+article[data-status="available"] .status { color: var(--teal); }
+article[data-status="downloading"] .status, article[data-status="queued"] .status { color: var(--accent); }
+.error, article[data-status="error"] .status { color: #ffad9f; }
+.local { color: var(--muted); }
+progress { accent-color: var(--accent); width: 100%; }
+.actions { justify-content: end; }
+[hidden] { display: none !important; }
+@media (max-width: 720px) { article { grid-template-columns: 1fr auto; } .description { grid-column: 1 / -1; } .actions { flex-direction: column; } #summary { width: 100%; } }
